@@ -55,13 +55,6 @@ export async function getKv<T>(key: string, fallback: T): Promise<T> {
 }
 export const setKv = (key: string, value: unknown) => db.kv.put({ key, value });
 
-export const DEFAULT_COMMANDS: Omit<Command, 'id'>[] = [
-  { title: 'Nowa linia', inputs: JSON.stringify(['nowa linia', 'nowa linia.']), output: '\\n', isEnabled: true, isCaseSensitive: false },
-];
-
-export async function ensureDefaults() {
-  if ((await db.commands.count()) === 0 && !(await getKv('commandsSeeded', false))) {
-    await db.commands.bulkAdd(DEFAULT_COMMANDS);
-    await setKv('commandsSeeded', true);
-  }
-}
+// Text commands were removed from the UI and the transcript path (owner, 2026-10-26). The table and the
+// backup fields stay so old backups still import.
+export async function ensureDefaults() {}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { initAsr } from './asr';
 import { ensureDefaults } from './db';
+import { UpdateBanner } from './UpdateBanner';
 import { Calendar } from './Calendar';
 import { Detail } from './Detail';
 import { Journal } from './Journal';
@@ -42,6 +43,7 @@ export function App() {
 
   return (
     <>
+      <UpdateBanner />
       <main>{renderTab(tab)}</main>
       <nav className="tabs">
         {TABS.slice(0, 2).map((t) => <TabBtn key={t.id} t={t} on={tab === t.id} pick={pick} />)}

@@ -11,7 +11,6 @@ export function Settings() {
       <h1>Ustawienia</h1>
       <ModelCard />
       <Categories />
-      <Commands />
       <Backup />
       <Stats />
     </div>
@@ -20,7 +19,7 @@ export function Settings() {
 
 function ModelCard() {
   const a = useAsr();
-  const m = MODELS.find((x) => x.id === a.model) ?? MODELS[1];
+  const m = MODELS.find((x) => x.id === a.model) ?? MODELS[0];
   const busy = a.status === 'downloading';
   return (
     <div className="card">
@@ -29,10 +28,6 @@ function ModelCard() {
       <div className="row wrap">
         <select value={a.model} disabled={busy} onChange={(e) => setAsrModel(e.target.value, a.device)}>
           {MODELS.map((x) => <option key={x.id} value={x.id}>{x.label}: {x.hint}</option>)}
-        </select>
-        <select value={a.device} disabled={busy} onChange={(e) => setAsrModel(a.model, e.target.value as 'wasm' | 'webgpu')}>
-          <option value="wasm">Procesor (stabilny)</option>
-          <option value="webgpu">Karta graficzna (eksperyment)</option>
         </select>
       </div>
       {busy && <div className="bar"><i style={{ width: `${Math.round((a.progress ?? 0) * 100)}%` }} /></div>}
@@ -75,34 +70,6 @@ function Categories() {
         <input className="grow" placeholder="Nowa kategoria" value={name} onChange={(e) => setName(e.target.value)} />
         <button disabled={!name.trim()} onClick={async () => { try { await db.categories.add({ name: name.trim(), colorHex: color.toUpperCase() }); setName(''); } catch { alert('Taka kategoria już jest.'); } }}>Dodaj</button>
       </div>
-    </div>
-  );
-}
-
-function Commands() {
-  const cmds = useLiveQuery(() => db.commands.toArray(), [], []);
-  const [title, setTitle] = useState('');
-  const [inputs, setInputs] = useState('');
-  const [output, setOutput] = useState('');
-  const phrases = (j: string) => { try { return (JSON.parse(j) as string[]).join(', '); } catch { return ''; } };
-  return (
-    <div className="card">
-      <h2>Polecenia tekstowe</h2>
-      <p className="dim">Fraza w nagraniu zamienia się na wybrany znak, np. „nowa linia” na enter (\n).</p>
-      {cmds.map((c) => (
-        <div className="row" key={c.id}>
-          <input type="checkbox" checked={c.isEnabled} onChange={(e) => db.commands.update(c.id!, { isEnabled: e.target.checked })} />
-          <span className="grow"><strong>{c.title}</strong><br /><small className="dim">{phrases(c.inputs)} → {c.output}</small></span>
-          <button className="link" onClick={() => db.commands.delete(c.id!)}>Usuń</button>
-        </div>
-      ))}
-      <input placeholder="Nazwa" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <input placeholder="Frazy po przecinku, np. nowa linia, enter" value={inputs} onChange={(e) => setInputs(e.target.value)} />
-      <input placeholder="Zamień na (\n = nowa linia)" value={output} onChange={(e) => setOutput(e.target.value)} />
-      <button disabled={!title.trim() || !inputs.trim()} onClick={async () => {
-        await db.commands.add({ title: title.trim(), inputs: JSON.stringify(inputs.split(',').map((s) => s.trim()).filter(Boolean)), output, isEnabled: true, isCaseSensitive: false });
-        setTitle(''); setInputs(''); setOutput('');
-      }}>Dodaj polecenie</button>
     </div>
   );
 }

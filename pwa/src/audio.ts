@@ -1,4 +1,4 @@
-/** Decodes any recorded/imported audio blob to 16 kHz mono Float32 (what Whisper expects). */
+/** Decodes any recorded/imported audio blob to 16 kHz mono Float32 (what the speech model expects). */
 export async function toMono16k(blob: Blob): Promise<{ samples: Float32Array; seconds: number }> {
   const buf = await blob.arrayBuffer();
   const Ctx = window.AudioContext ?? (window as any).webkitAudioContext;
