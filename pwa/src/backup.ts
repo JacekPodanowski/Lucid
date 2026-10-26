@@ -129,3 +129,6 @@ export async function saveFile(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
+
+// The diagnostics panel (public/diagnostics.js) runs a real backup + re-import through these.
+(window as unknown as { lucidApp?: unknown }).lucidApp = { exportBackup, importBackup };

@@ -1,22 +1,26 @@
 // Lucid PWA - diagnostics wizard (temporary, easy to remove).
 //
-// Plain script loaded by index.html with <script defer src="/diagnostics.js">. It does not touch the app's code.
-// The app opens it from Ustawienia -> Diagnostyka (window.lucidDiag.open()); "?diag=1" in the address opens it too.
+// Plain script loaded by index.html with <script defer src="/diagnostics.js">. The app opens it from
+// Ustawienia -> Diagnostyka (window.lucidDiag.open()); "?diag=1" in the address opens it too.
 //
-// It leads the user step by step: permission to write files, microphone, a 10 s test recording done the way the
-// app does it (stop, decode, save), the speech model files, loading the model, and transcribing the test recording.
+// It leads the user step by step, with a progress bar and a plain-language result after every step:
+//   environment, permission to write files, microphone, a 10 s test recording (twice: like the app, and without the
+//   level meter), saving it into the app's real database, playing it back, the speech model files, loading the model,
+//   letting the model read the SAVED recording, a real backup (export + re-import), and cleanup of the test data.
 // Every step is timed, so a freeze shows up as "this stage took N ms / did not finish". After EACH step the whole
-// report so far goes to POST /api/v1/lucid/diagnostics/ (BACKEND/api/views/lucid.py), so a hang in a later step
-// does not lose the earlier results. Agents read it from the server:
+// report so far goes to POST /api/v1/lucid/diagnostics/ (BACKEND/api/views/lucid.py), so a hang in a later step does
+// not lose the earlier results. Agents read it from the server:
 //   GET /api/v1/lucid/diagnostics/list/            (admin login)  - latest report + file names
-//   <MEDIA_ROOT>/.lucid_diagnostics/latest.json     (on vps1, in the media_vol volume)
+//   <MEDIA_ROOT>/.lucid_diagnostics/latest.json     (on vps1, container site777_django_app: /var/www/media/...)
 // The user can also copy the report ("Kopiuj raport"). Errors of the app (window errors, rejections, console.error)
 // are collected from page load on and attached to the report.
 //
 // Privacy: the report holds counts, sizes, states and timings - never the text of the user's dream entries. The
 // recognised sentence of the test recording is sent (the user said it on purpose).
 //
-// Test data is written to its own IndexedDB "lucid-diag-test" and removed afterwards; the app's data is only read.
+// The app's data: the test writes ONE entry titled "__diag__" (+ its audio) into the real database to prove saving
+// works, and removes it again in the last step (and when the panel is closed). Nothing else is changed. The backup
+// test re-imports the backup it just made; the import skips every entry that already exists, so nothing is duplicated.
 // To hide it: set ENABLED to false below, or delete the <script> line from index.html.
 // This file must live in Lucid\pwa\public\ too, otherwise the next build of the PWA removes it.
 (function () {
@@ -32,6 +36,7 @@
     var MODEL_CACHE = 'lucid-model-nemo-v1';
     var MODEL_FILES = ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'];
     var TEST_DB = 'lucid-diag-test';
+    var TEST_TITLE = '__diag__';
     var REC_SECONDS = 10;
 
     // ---- error collection (starts immediately) ----------------------------------------------------
@@ -78,7 +83,7 @@
 
     function withTimeout(promise, ms, label) {
         return new Promise(function (resolve, reject) {
-            var timer = setTimeout(function () { reject(new Error('NIE ZAKONCZYL SIE w ' + Math.round(ms / 1000) + ' s: ' + label)); }, ms);
+            var timer = setTimeout(function () { reject(new Error('nie zakończyło się w ' + Math.round(ms / 1000) + ' s: ' + label)); }, ms);
             promise.then(function (v) { clearTimeout(timer); resolve(v); }, function (e) { clearTimeout(timer); reject(e); });
         });
     }
@@ -102,24 +107,32 @@
     }, 100);
     function resetStall() { stall.max = 0; stall.last = performance.now(); }
 
-    // ---- IndexedDB: the app's database (read only) and our own test database --------------------------
+    // ---- IndexedDB: the app's database and our own test database -------------------------------------
 
     function openLucidDb() {
         return new Promise(function (resolve, reject) {
             var req = indexedDB.open('lucid');
             req.onupgradeneeded = function (e) { e.target.transaction.abort(); }; // never create an empty one
             req.onsuccess = function () { resolve(req.result); };
-            req.onerror = function () { reject(req.error || new Error('nie mozna otworzyc bazy lucid')); };
+            req.onerror = function () { reject(req.error || new Error('nie można otworzyć bazy lucid')); };
             req.onblocked = function () { reject(new Error('baza lucid zablokowana')); };
         });
     }
 
-    function getAll(db, store) {
+    // Runs fn(transaction) and resolves with the request fn returns (if any) once the transaction has committed.
+    function tx(db, stores, mode, fn) {
         return new Promise(function (resolve, reject) {
-            var req = db.transaction(store, 'readonly').objectStore(store).getAll();
-            req.onsuccess = function () { resolve(req.result); };
-            req.onerror = function () { reject(req.error); };
+            var t = db.transaction(stores, mode);
+            var req;
+            try { req = fn(t); } catch (e) { reject(e); return; }
+            t.oncomplete = function () { resolve(req && req.result !== undefined ? req.result : undefined); };
+            t.onerror = function () { reject(t.error || new Error('operacja na bazie nie powiodła się')); };
+            t.onabort = function () { reject(t.error || new Error('operacja na bazie przerwana')); };
         });
+    }
+
+    function getAll(db, store) {
+        return tx(db, store, 'readonly', function (t) { return t.objectStore(store).getAll(); });
     }
 
     function openTestDb() {
@@ -127,26 +140,8 @@
             var req = indexedDB.open(TEST_DB, 1);
             req.onupgradeneeded = function () { req.result.createObjectStore('blobs'); };
             req.onsuccess = function () { resolve(req.result); };
-            req.onerror = function () { reject(req.error || new Error('nie mozna otworzyc bazy testowej')); };
+            req.onerror = function () { reject(req.error || new Error('nie można otworzyć bazy testowej')); };
             req.onblocked = function () { reject(new Error('baza testowa zablokowana')); };
-        });
-    }
-
-    function idbPut(db, key, value) {
-        return new Promise(function (resolve, reject) {
-            var tx = db.transaction('blobs', 'readwrite');
-            tx.objectStore('blobs').put(value, key);
-            tx.oncomplete = function () { resolve(); };
-            tx.onerror = function () { reject(tx.error || new Error('zapis do IndexedDB nie powiodl sie')); };
-            tx.onabort = function () { reject(tx.error || new Error('zapis do IndexedDB przerwany')); };
-        });
-    }
-
-    function idbGet(db, key) {
-        return new Promise(function (resolve, reject) {
-            var req = db.transaction('blobs', 'readonly').objectStore('blobs').get(key);
-            req.onsuccess = function () { resolve(req.result); };
-            req.onerror = function () { reject(req.error); };
         });
     }
 
@@ -154,6 +149,27 @@
         return new Promise(function (resolve) {
             var req = indexedDB.deleteDatabase(TEST_DB);
             req.onsuccess = req.onerror = req.onblocked = function () { resolve(); };
+        });
+    }
+
+    function sameBytes(a, b) {
+        if (a.byteLength !== b.byteLength) return false;
+        var x = new Uint8Array(a), y = new Uint8Array(b);
+        for (var i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+        return true;
+    }
+
+    // Removes the "__diag__" entries and their audio from the app's database. Returns how many it removed.
+    function removeTestEntries(db) {
+        return getAll(db, 'entries').then(function (entries) {
+            var mine = entries.filter(function (e) { return e.title === TEST_TITLE; });
+            if (!mine.length) return 0;
+            return tx(db, ['entries', 'audio'], 'readwrite', function (t) {
+                mine.forEach(function (e) {
+                    t.objectStore('entries').delete(e.id);
+                    if (e.audioFileName) t.objectStore('audio').delete(e.audioFileName);
+                });
+            }).then(function () { return mine.length; });
         });
     }
 
@@ -166,10 +182,21 @@
         return '';
     }
 
+    // A 3 s test tone as a WAV file: used when no real recording exists, so saving can still be tested.
+    function synthWav() {
+        var rate = 16000, n = rate * 3, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+        function str(o, s) { for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
+        str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+        v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+        for (var i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(0.2 * 32767 * Math.sin(2 * Math.PI * 440 * i / rate)), true);
+        return new Blob([buf], { type: 'audio/wav' });
+    }
+
     // Same as the app's toMono16k: decode, then resample to 16 kHz mono.
     function decodeTo16k(blob) {
         var AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return Promise.reject(new Error('AudioContext niedostepny'));
+        if (!AC) return Promise.reject(new Error('AudioContext niedostępny'));
         return blob.arrayBuffer().then(function (buf) {
             var ctx = new AC();
             return new Promise(function (resolve, reject) {
@@ -197,19 +224,19 @@
     }
 
     function computePeaks(samples) {
-        var n = 64, step = Math.max(1, Math.floor(samples.length / n)), out = [];
+        var n = 64, step = Math.max(1, Math.floor(samples.length / n)), out = new Uint8Array(n);
         for (var i = 0; i < n; i++) {
             var m = 0;
             for (var j = i * step; j < Math.min(samples.length, (i + 1) * step); j++) { var a = Math.abs(samples[j]); if (a > m) m = a; }
-            out.push(m);
+            out[i] = Math.min(255, Math.round(m * 255));
         }
         return out;
     }
 
     // Records REC_SECONDS from the microphone and then does what the app does with a recording. `order`:
-    //   'app' - stop the tracks and close the audio context first, then MediaRecorder.stop() (what Recorder.tsx does)
-    //   'nometer' - like 'app' but without the AudioContext level meter on the microphone (iOS Safari can record 0 B
-    //               when an AudioContext reads the same stream)
+    //   'app'     - stop the tracks and close the audio context first, then MediaRecorder.stop() (what Recorder.tsx does)
+    //   'nometer' - like 'app' but without the AudioContext level meter on the microphone (iOS Safari can record
+    //               0 B when an AudioContext reads the same stream)
     // Every stage is timed and has its own timeout, so the report names the stage that froze.
     function recordTest(order, h) {
         var st = { order: order, mime: '', stages: {}, chunks: 0 };
@@ -224,7 +251,6 @@
 
         function stage(name, fn, timeout) {
             var s0 = performance.now();
-            h.note('etap: ' + name + '...');
             return withTimeout(Promise.resolve().then(fn), timeout || 20000, name).then(function (v) {
                 st.stages[name] = Math.round(performance.now() - s0);
                 return v;
@@ -235,7 +261,7 @@
             });
         }
 
-        return stage('dostep do mikrofonu', function () {
+        return stage('dostęp do mikrofonu', function () {
             return navigator.mediaDevices.getUserMedia({ audio: true });
         }, 60000).then(function (s) {
             stream = s;
@@ -260,34 +286,35 @@
             return new Promise(function (resolve) {
                 var timer = setInterval(function () {
                     var left = Math.max(0, REC_SECONDS - Math.round((performance.now() - t0) / 1000));
-                    h.note('NAGRYWAM - mow teraz, zostalo ' + left + ' s');
-                }, 250);
+                    h.note('🎙️ Nagrywam… mów teraz. Zostało ' + left + ' s');
+                    h.progress(Math.min(1, (performance.now() - t0) / (REC_SECONDS * 1000)));
+                }, 200);
                 setTimeout(function () { clearInterval(timer); resolve(); }, REC_SECONDS * 1000);
             }).then(function () {
-                h.note('koncze nagranie...');
+                h.note('Kończę nagranie…');
+                h.progress(1);
                 resetStall();
                 var tStop = performance.now();
-                if (order !== 'alt') release();
+                release();
                 st.stateBeforeStop = rec.state;
                 try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { st.stopError = msg(e); }
-                return withTimeout(stopped, 8000, 'MediaRecorder nie wywolal onstop').then(function (tDone) {
+                return withTimeout(stopped, 8000, 'nagrywarka nie zakończyła pracy').then(function (tDone) {
                     st.stopMs = Math.round(tDone - tStop);
                 }, function (e) {
                     st.stopMs = null;
                     st.failedStage = 'zatrzymanie nagrania';
-                    throw new Error('zatrzymanie nagrania: ' + msg(e) + (st.stopError ? ' (stop() rzucilo: ' + st.stopError + ')' : '') + ', stan nagrywarki: ' + rec.state);
+                    throw new Error('zatrzymanie nagrania: ' + msg(e) + (st.stopError ? ' (stop() rzuciło: ' + st.stopError + ')' : '') + ', stan nagrywarki: ' + rec.state);
                 });
             });
         }).then(function () {
-            if (order === 'alt') release();
-            return stage('zlozenie pliku', function () {
+            return stage('złożenie pliku', function () {
                 st.blob = new Blob(chunks, { type: st.mime || (chunks[0] && chunks[0].type) || '' });
                 st.size = st.blob.size;
                 st.type = st.blob.type;
-                if (!st.size) throw new Error('nagranie ma 0 B (kawalkow: ' + st.chunks + ')');
+                if (!st.size) throw new Error('nagranie ma 0 B (kawałków: ' + st.chunks + ')');
             });
         }).then(function () {
-            return stage('dekodowanie dzwieku', function () {
+            return stage('dekodowanie dźwięku', function () {
                 return decodeTo16k(st.blob).then(function (d) {
                     st.samples = d.samples;
                     st.duration = Math.round(d.duration * 10) / 10;
@@ -295,14 +322,16 @@
                 });
             }, 30000);
         }).then(function () {
-            return stage('obliczenie ksztaltu fali', function () { st.peaks = computePeaks(st.samples).length; });
+            return stage('kształt fali', function () { st.peaks = computePeaks(st.samples).length; });
         }).then(function () {
-            return stage('zapis do bazy', function () {
+            return stage('zapis testowy', function () {
                 return openTestDb().then(function (db) {
-                    return idbPut(db, 'rec-' + order, st.blob).then(function () { return idbGet(db, 'rec-' + order); }).then(function (back) {
-                        db.close();
-                        if (!back || back.size !== st.size) throw new Error('po odczycie rozmiar ' + (back ? back.size : 'brak') + ' zamiast ' + st.size);
-                    });
+                    return tx(db, 'blobs', 'readwrite', function (t) { t.objectStore('blobs').put(st.blob, 'rec-' + order); })
+                        .then(function () { return tx(db, 'blobs', 'readonly', function (t) { return t.objectStore('blobs').get('rec-' + order); }); })
+                        .then(function (back) {
+                            db.close();
+                            if (!back || back.size !== st.size) throw new Error('po odczycie rozmiar ' + (back ? back.size : 'brak') + ' zamiast ' + st.size);
+                        });
                 });
             }, 20000);
         }).then(function () {
@@ -350,11 +379,11 @@
                 var waiter = pending[key];
                 if (!waiter) return;
                 delete pending[key];
-                if (d.type === 'error') waiter.reject(new Error(d.error || 'blad workera'));
+                if (d.type === 'error') waiter.reject(new Error(d.error || 'błąd workera'));
                 else waiter.resolve(d);
             };
             worker.onerror = function (e) {
-                var err = new Error('worker: ' + (e.message || 'blad ladowania') + (e.filename ? ' @' + e.filename + ':' + e.lineno : ''));
+                var err = new Error('worker: ' + (e.message || 'błąd ładowania') + (e.filename ? ' @' + e.filename + ':' + e.lineno : ''));
                 Object.keys(pending).forEach(function (k) { pending[k].reject(err); delete pending[k]; });
             };
             return worker;
@@ -387,12 +416,13 @@
     }
 
     // ---- the steps ------------------------------------------------------------------------------------
-    // Each step: { title, text (what to do), button, optional, auto, run(ctx, h) -> {status, detail, data} }
+    // Each step: { icon, title, text (what to do, plain language), button, optional, auto, run(ctx, h) }.
+    // run returns { status: ok|warn|fail|skip, say (plain-language result), detail (technical), data }.
 
     function recDetail(st) {
         var stages = Object.keys(st.stages).map(function (k) { return k + ' ' + st.stages[k] + ' ms'; }).join(', ');
-        return 'plik ' + fmtBytes(st.size) + ' ' + st.type + ', ' + st.duration + ' s, glosnosc ' + st.peak
-            + '; zatrzymanie ' + st.stopMs + ' ms; najdluzsze zawieszenie ekranu ' + st.maxStallMs + ' ms; etapy: ' + stages;
+        return 'plik ' + fmtBytes(st.size) + ' ' + st.type + ', ' + st.duration + ' s, głośność ' + st.peak
+            + '; zatrzymanie ' + st.stopMs + ' ms; najdłuższe zawieszenie ekranu ' + st.maxStallMs + ' ms; etapy: ' + stages;
     }
 
     function recData(st) {
@@ -400,29 +430,44 @@
             stages: st.stages, stopMs: st.stopMs, stateBeforeStop: st.stateBeforeStop, stopError: st.stopError || null, maxStallMs: st.maxStallMs, failedStage: st.failedStage || null };
     }
 
-    function recStep(order, title, text, button, optional) {
+    function recStep(order, icon, title, text, optional) {
         return {
-            title: title, text: text, button: button, optional: optional,
+            icon: icon, title: title, text: text, button: 'Nagraj ' + REC_SECONDS + ' s', optional: optional,
             run: function (ctx, h) {
                 return recordTest(order, h).then(function (st) {
                     if (order === 'app' || !ctx.rec || !ctx.rec.samples) ctx.rec = st;
-                    var bad = st.maxStallMs > 3000 || st.peak < 0.001 || st.duration < REC_SECONDS - 3;
                     var why = [];
-                    if (st.maxStallMs > 3000) why.push('ekran byl zamrozony ' + Math.round(st.maxStallMs / 1000) + ' s');
-                    if (st.peak < 0.001) why.push('nagranie to cisza');
-                    if (st.duration < REC_SECONDS - 3) why.push('nagranie krotsze niz ' + REC_SECONDS + ' s');
-                    return { status: bad ? 'warn' : 'ok', detail: (why.length ? why.join(', ') + '. ' : '') + recDetail(st), data: recData(st) };
+                    if (st.maxStallMs > 3000) why.push('ekran był zamrożony ' + Math.round(st.maxStallMs / 1000) + ' s');
+                    if (st.peak < 0.001) why.push('nagranie to cisza (czy mikrofon był zasłonięty?)');
+                    if (st.duration < REC_SECONDS - 3) why.push('nagranie jest krótsze niż ' + REC_SECONDS + ' s');
+                    return {
+                        status: why.length ? 'warn' : 'ok',
+                        say: why.length ? 'Nagranie się zapisało, ale: ' + why.join(', ') + '.' : 'Nagranie zapisało się poprawnie (' + st.duration + ' s, ' + fmtBytes(st.size) + ').',
+                        detail: recDetail(st), data: recData(st)
+                    };
                 }, function (e) {
                     var st = e.rec;
-                    return { status: 'fail', detail: msg(e) + (st ? '. Do tej chwili: ' + recDetail({ stages: st.stages, size: st.size, type: st.type, duration: st.duration, peak: st.peak, stopMs: st.stopMs, maxStallMs: st.maxStallMs }) : ''), data: st ? recData(st) : null };
+                    var empty = st && st.failedStage === 'złożenie pliku' && !st.size;
+                    return {
+                        status: 'fail',
+                        say: empty ? 'Nagranie jest puste: telefon nie przekazał żadnego dźwięku.' : 'Nagranie się nie powiodło na etapie: ' + (st && st.failedStage ? st.failedStage : 'nieznany') + '.',
+                        detail: msg(e) + (st ? '. Do tej chwili: ' + recDetail({ stages: st.stages, size: st.size, type: st.type, duration: st.duration, peak: st.peak, stopMs: st.stopMs, maxStallMs: st.maxStallMs }) : ''),
+                        data: st ? recData(st) : null
+                    };
                 });
             }
         };
     }
 
+    // The blob of the test recording, or a generated tone when there is none.
+    function testBlob(ctx) {
+        if (ctx.rec && ctx.rec.blob && ctx.rec.blob.size) return { blob: ctx.rec.blob, synthetic: false, duration: ctx.rec.duration };
+        return { blob: synthWav(), synthetic: true, duration: 3 };
+    }
+
     var STEPS = [
         {
-            title: 'Srodowisko', auto: true,
+            icon: '📱', title: 'Telefon i aplikacja', auto: true,
             run: function (ctx) {
                 var standalone = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
                 var data = {
@@ -435,11 +480,15 @@
                 var done = function (est) {
                     if (est) { data.storageUsage = est.usage; data.storageQuota = est.quota; }
                     var low = est && est.quota - est.usage < 400 * 1048576;
-                    var bad = !standalone || low || !data.mediaRecorder;
+                    var why = [];
+                    if (!standalone) why.push('aplikacja działa w karcie przeglądarki, a nie z ikony na ekranie głównym');
+                    if (low) why.push('mało wolnego miejsca');
+                    if (!data.mediaRecorder) why.push('ta przeglądarka nie umie nagrywać');
                     return {
-                        status: bad ? 'warn' : 'ok',
-                        detail: (standalone ? 'uruchomione z ikony' : 'w karcie przegladarki (NIE z ikony)') + ', online=' + navigator.onLine
-                            + ', nagrywanie: ' + (data.recordMime || 'brak MediaRecorder') + (est ? ', pamiec ' + fmtBytes(est.usage) + ' z ' + fmtBytes(est.quota) : ''),
+                        status: why.length ? 'warn' : 'ok',
+                        say: why.length ? 'Uwaga: ' + why.join('; ') + '.' : 'Aplikacja działa z ikony, jest miejsce i telefon umie nagrywać.',
+                        detail: (standalone ? 'z ikony' : 'karta przeglądarki') + ', online=' + navigator.onLine + ', nagrywanie: ' + (data.recordMime || 'brak MediaRecorder')
+                            + (est ? ', pamięć ' + fmtBytes(est.usage) + ' z ' + fmtBytes(est.quota) : ''),
                         data: data
                     };
                 };
@@ -448,10 +497,10 @@
             }
         },
         {
-            title: 'Zgoda na zapis plikow',
-            text: 'Aplikacja musi moc zapisywac nagrania na telefonie. Dotknij przycisku: telefon moze zapytac o zgode na trwaly zapis. Potem sprawdze, czy zapis i odczyt dzialaja.',
-            button: 'Zezwol i sprawdz zapis',
-            run: function (ctx) {
+            icon: '📁', title: 'Zgoda na zapis plików',
+            text: 'Aplikacja musi móc zapisywać nagrania na telefonie. Dotknij przycisku: telefon może zapytać o zgodę na trwały zapis. Potem sprawdzę, czy zapis i odczyt naprawdę działają.',
+            button: 'Zezwól i sprawdź zapis',
+            run: function () {
                 var data = {};
                 var persist = navigator.storage && navigator.storage.persisted
                     ? navigator.storage.persisted().then(function (was) {
@@ -464,66 +513,158 @@
                     var t0 = performance.now();
                     var probe = new Blob([new Uint8Array(2 * 1048576)], { type: 'application/octet-stream' });
                     return withTimeout(openTestDb().then(function (db) {
-                        return idbPut(db, 'probe', probe).then(function () { return idbGet(db, 'probe'); }).then(function (back) {
-                            db.close();
-                            if (!back || back.size !== probe.size) throw new Error('odczyt zwrocil ' + (back ? back.size : 'nic') + ' B zamiast ' + probe.size);
-                            data.indexedDbMs = Math.round(performance.now() - t0);
-                        });
+                        return tx(db, 'blobs', 'readwrite', function (t) { t.objectStore('blobs').put(probe, 'probe'); })
+                            .then(function () { return tx(db, 'blobs', 'readonly', function (t) { return t.objectStore('blobs').get('probe'); }); })
+                            .then(function (back) {
+                                db.close();
+                                if (!back || back.size !== probe.size) throw new Error('odczyt zwrócił ' + (back ? back.size : 'nic') + ' B zamiast ' + probe.size);
+                                data.indexedDbMs = Math.round(performance.now() - t0);
+                            });
                     }), 20000, 'zapis 2 MB do IndexedDB');
                 }).then(function () {
-                    if (!window.caches) { data.cache = 'niedostepne'; return null; }
+                    if (!window.caches) { data.cache = 'niedostępne'; return null; }
                     var t0 = performance.now();
                     return caches.open('lucid-diag-test').then(function (c) {
                         return c.put('/__diag', new Response(new Uint8Array(1048576))).then(function () { return c.match('/__diag'); }).then(function (r) {
                             return r ? r.arrayBuffer() : null;
                         }).then(function (b) {
-                            data.cache = b && b.byteLength === 1048576 ? 'ok' : 'blad odczytu';
+                            data.cache = b && b.byteLength === 1048576 ? 'ok' : 'błąd odczytu';
                             data.cacheMs = Math.round(performance.now() - t0);
                             return caches.delete('lucid-diag-test');
                         });
                     });
                 }).then(function () {
-                    data.opfs = !!(navigator.storage && navigator.storage.getDirectory);
                     return deleteTestDb();
                 }).then(function () {
                     var ok = data.cache === 'ok';
-                    var notes = [];
-                    if (data.persisted === false) notes.push('telefon NIE przyznal trwalego zapisu (Safari moze skasowac dane; dodaj aplikacje do ekranu poczatkowego)');
-                    if (!ok) notes.push('pamiec podreczna: ' + data.cache);
+                    var why = [];
+                    if (data.persisted === false) why.push('telefon nie przyznał trwałego zapisu, Safari może skasować dane (dodaj aplikację do ekranu początkowego i rób kopie zapasowe)');
+                    if (!ok) why.push('pamięć na model: ' + data.cache);
                     return {
-                        status: ok && data.persisted !== false ? 'ok' : 'warn',
-                        detail: 'trwaly zapis: ' + (data.persisted == null ? 'nie do sprawdzenia' : data.persisted ? 'tak' : 'nie') + '; zapis i odczyt 2 MB w bazie ' + data.indexedDbMs + ' ms; pamiec podreczna ' + data.cache
-                            + (notes.length ? '. ' + notes.join('; ') : ''),
+                        status: why.length ? 'warn' : 'ok',
+                        say: why.length ? 'Zapis działa, ale: ' + why.join('; ') + '.' : 'Telefon pozwala zapisywać pliki i odczytuje je poprawnie.',
+                        detail: 'trwały zapis: ' + (data.persisted == null ? 'nie do sprawdzenia' : data.persisted ? 'tak' : 'nie') + '; zapis i odczyt 2 MB w bazie ' + data.indexedDbMs + ' ms; pamięć podręczna ' + data.cache,
                         data: data
                     };
                 });
             }
         },
         {
-            title: 'Mikrofon',
-            text: 'Dotknij przycisku i zezwol na mikrofon, gdy telefon zapyta.',
-            button: 'Zezwol na mikrofon',
+            icon: '🎤', title: 'Mikrofon',
+            text: 'Dotknij przycisku i zezwól na mikrofon, gdy telefon zapyta.',
+            button: 'Zezwól na mikrofon',
             run: function () {
-                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return { status: 'fail', detail: 'brak getUserMedia' };
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return { status: 'fail', say: 'Ta przeglądarka nie pozwala używać mikrofonu.', detail: 'brak getUserMedia' };
                 return withTimeout(navigator.mediaDevices.getUserMedia({ audio: true }), 60000, 'zgoda na mikrofon').then(function (s) {
                     var tracks = s.getAudioTracks().map(function (t) { return { label: t.label, state: t.readyState, settings: t.getSettings ? t.getSettings() : null }; });
                     s.getTracks().forEach(function (t) { t.stop(); });
-                    return { detail: 'mikrofon dziala: ' + (tracks[0] ? tracks[0].label || 'bez nazwy' : '?'), data: { tracks: tracks } };
+                    return { say: 'Mikrofon działa: ' + (tracks[0] ? tracks[0].label || 'bez nazwy' : '?') + '.', detail: JSON.stringify(tracks), data: { tracks: tracks } };
+                }, function (e) {
+                    return { status: 'fail', say: 'Brak dostępu do mikrofonu. Zezwól na niego w Ustawieniach iPhone\'a → Safari → Mikrofon.', detail: msg(e) };
                 });
             }
         },
-        recStep('app', 'Nagranie ' + REC_SECONDS + ' s (tak jak w aplikacji)',
-            'Dotknij przycisku i przez ' + REC_SECONDS + ' sekund mow cos po polsku, np. opowiedz co jadles dzis na sniadanie. Nie blokuj ekranu. Potem sprawdze, czy nagranie sie zapisalo i ile trwal kazdy etap.',
-            'Nagraj ' + REC_SECONDS + ' s', false),
-        recStep('nometer', 'Nagranie ' + REC_SECONDS + ' s (bez miernika poziomu)',
-            'To samo jeszcze raz, ale bez paska poziomu dzwieku, ktory aplikacja rysuje podczas nagrywania. Pomaga ustalic, czy on psuje nagranie.',
-            'Nagraj ' + REC_SECONDS + ' s', true),
+        recStep('app', '⏺️', 'Nagranie ' + REC_SECONDS + ' s (jak w aplikacji)',
+            'Dotknij przycisku i przez ' + REC_SECONDS + ' sekund mów coś po polsku, np. opowiedz, co jadłeś dziś na śniadanie. Nie blokuj ekranu.', false),
+        recStep('nometer', '🔁', 'Nagranie ' + REC_SECONDS + ' s (bez paska poziomu)',
+            'To samo jeszcze raz, ale bez paska poziomu dźwięku, który aplikacja rysuje podczas nagrywania. Pomaga ustalić, czy on psuje nagranie. Znowu mów przez całe ' + REC_SECONDS + ' s.', true),
         {
-            title: 'Pliki modelu mowy',
-            text: 'Sprawdze, czy model jest pobrany na telefon i czy pliki sa kompletne.',
-            button: 'Sprawdz model',
+            icon: '💾', title: 'Zapis w dzienniku',
+            text: 'Zapiszę Twoje nagranie w prawdziwej bazie aplikacji jako wpis testowy i sprawdzę, czy wraca bez zmian. Wpis zniknie na końcu diagnostyki.',
+            button: 'Zapisz i sprawdź',
             run: function (ctx) {
-                if (!window.caches) return { status: 'fail', detail: 'Cache API niedostepne' };
+                var t = testBlob(ctx);
+                ctx.test = t;
+                var ext = /mp4|m4a/.test(t.blob.type) ? 'm4a' : (/webm/.test(t.blob.type) ? 'webm' : 'wav');
+                var name = 'diag_' + Date.now() + '.' + ext;
+                var data = { synthetic: t.synthetic, size: t.blob.size, type: t.blob.type, fileName: name };
+                return openLucidDb().then(function (db) {
+                    ctx.appDb = db;
+                    return removeTestEntries(db).then(function () { return getAll(db, 'entries'); }).then(function (before) {
+                        ctx.baseEntries = before.length;
+                        data.entriesBefore = before.length;
+                        var entry = {
+                            title: TEST_TITLE, text: '', audioFileName: name, durationMs: Math.round(t.duration * 1000), createdAt: Date.now(),
+                            categoryId: null, peaks: new Uint8Array(64), transcriptState: 'none', transcriptError: null,
+                            isFavorite: false, isEdited: false, audioMissing: false
+                        };
+                        var t0 = performance.now();
+                        return tx(db, ['audio', 'entries'], 'readwrite', function (tr) {
+                            tr.objectStore('audio').put({ fileName: name, blob: t.blob });
+                            return tr.objectStore('entries').add(entry);
+                        }).then(function (id) {
+                            ctx.testId = id;
+                            ctx.testName = name;
+                            data.writeMs = Math.round(performance.now() - t0);
+                            return tx(db, 'entries', 'readonly', function (tr) { return tr.objectStore('entries').get(id); });
+                        }).then(function (e) {
+                            return getAll(db, 'audio').then(function (all) {
+                                var a = all.filter(function (x) { return x.fileName === name; })[0];
+                                if (!e) throw new Error('wpisu nie ma w bazie po zapisie');
+                                if (!a || !a.blob) throw new Error('nagrania nie ma w bazie po zapisie');
+                                if (a.blob.size !== t.blob.size) throw new Error('zapisano ' + a.blob.size + ' B zamiast ' + t.blob.size + ' B');
+                                return Promise.all([a.blob.arrayBuffer(), t.blob.arrayBuffer()]).then(function (pair) {
+                                    if (!sameBytes(pair[0], pair[1])) throw new Error('zawartość nagrania po zapisie jest inna niż przed');
+                                    data.bytesEqual = true;
+                                });
+                            });
+                        });
+                    });
+                }).then(function () {
+                    return {
+                        status: t.synthetic ? 'warn' : 'ok',
+                        say: t.synthetic
+                            ? 'Zapis do dziennika działa (użyłem dźwięku testowego, bo wcześniejsze nagranie się nie udało).'
+                            : 'Nagranie zapisuje się w dzienniku i wraca bez zmian (' + fmtBytes(t.blob.size) + ').',
+                        detail: 'zapis ' + data.writeMs + ' ms; wpisów w dzienniku przed testem: ' + data.entriesBefore + '; bajty identyczne: tak' + (t.synthetic ? '; DŹWIĘK TESTOWY' : ''),
+                        data: data
+                    };
+                }, function (e) {
+                    return { status: 'fail', say: 'Nagranie NIE zapisuje się poprawnie w dzienniku: ' + msg(e) + '.', detail: msg(e), data: data };
+                });
+            }
+        },
+        {
+            icon: '▶️', title: 'Odtwarzanie zapisanego nagrania',
+            text: 'Sprawdzę, czy zapisane nagranie da się otworzyć i odtworzyć w aplikacji.',
+            button: 'Sprawdź odtwarzanie',
+            run: function (ctx) {
+                if (!ctx.appDb || !ctx.testName) return { status: 'skip', say: 'Pominięte, bo zapis w dzienniku się nie udał.', detail: 'brak wpisu testowego' };
+                return getAll(ctx.appDb, 'audio').then(function (all) {
+                    var a = all.filter(function (x) { return x.fileName === ctx.testName; })[0];
+                    if (!a) throw new Error('nagrania nie ma w bazie');
+                    var url = URL.createObjectURL(a.blob);
+                    var el0 = document.createElement('audio');
+                    el0.preload = 'metadata';
+                    return withTimeout(new Promise(function (resolve, reject) {
+                        el0.onloadedmetadata = function () { resolve(el0.duration); };
+                        el0.onerror = function () { reject(new Error('odtwarzacz nie umie otworzyć pliku (kod ' + (el0.error ? el0.error.code : '?') + ')')); };
+                        el0.src = url;
+                        el0.load();
+                    }), 10000, 'otwarcie nagrania w odtwarzaczu').then(function (dur) {
+                        URL.revokeObjectURL(url);
+                        return dur;
+                    }, function (e) { URL.revokeObjectURL(url); throw e; });
+                }).then(function (dur) {
+                    var expect = ctx.test ? ctx.test.duration : null;
+                    var off = isFinite(dur) && expect != null ? Math.abs(dur - expect) : null;
+                    var bad = !isFinite(dur) || dur < 0.5 || (off != null && off > 1.5);
+                    return {
+                        status: bad ? 'warn' : 'ok',
+                        say: bad ? 'Odtwarzacz otwiera nagranie, ale długość wygląda dziwnie (' + (isFinite(dur) ? dur.toFixed(1) + ' s' : 'nieznana') + ').' : 'Nagranie otwiera się w odtwarzaczu, długość ' + dur.toFixed(1) + ' s.',
+                        detail: 'długość z odtwarzacza ' + dur + ' s, oczekiwana ' + expect + ' s', data: { playerDuration: isFinite(dur) ? dur : null, expected: expect }
+                    };
+                }, function (e) {
+                    return { status: 'fail', say: 'Zapisanego nagrania nie da się odtworzyć: ' + msg(e) + '.', detail: msg(e) };
+                });
+            }
+        },
+        {
+            icon: '🧠', title: 'Model mowy: pliki',
+            text: 'Sprawdzę, czy model rozpoznawania mowy jest pobrany na telefon i czy jego pliki są kompletne.',
+            button: 'Sprawdź model',
+            run: function (ctx) {
+                if (!window.caches) return { status: 'fail', say: 'Ten telefon nie ma pamięci podręcznej na model.', detail: 'Cache API niedostępne' };
                 return caches.open(MODEL_CACHE).then(function (cache) {
                     var chain = Promise.resolve();
                     var files = [];
@@ -547,18 +688,19 @@
                             kv.forEach(function (r) { if (r.key === 'asrReadyModel') ready = r.value; });
                             return getAll(db, 'entries').then(function (entries) {
                                 db.close();
-                                return { ready: ready, entries: entries.length, queued: entries.filter(function (e) { return e.queued; }).length, withError: entries.filter(function (e) { return e.transcriptError; }).length };
+                                var real = entries.filter(function (e) { return e.title !== TEST_TITLE; });
+                                return { ready: ready, entries: real.length, queued: real.filter(function (e) { return e.queued; }).length, withError: real.filter(function (e) { return e.transcriptError; }).length };
                             });
                         });
                     }, function (e) { return { dbError: msg(e) }; }).then(function (app) {
                         var problems = [];
-                        if (missing.length) problems.push('brak: ' + missing.join(', '));
-                        if (small) problems.push('encoder za maly (' + fmtBytes(enc.size) + '), pobranie przerwane');
-                        if (app.ready && !ctx.modelCached) problems.push('aplikacja mysli, ze model jest gotowy, ale pliki sa niekompletne');
+                        if (missing.length) problems.push('brakuje: ' + missing.join(', '));
+                        if (small) problems.push('główny plik modelu jest za mały (' + fmtBytes(enc.size) + '), pobieranie zostało przerwane');
+                        if (app.ready && !ctx.modelCached) problems.push('aplikacja myśli, że model jest gotowy, a pliki są niekompletne');
                         return {
                             status: problems.length ? 'fail' : 'ok',
-                            detail: files.map(function (f) { return f.file + ' ' + fmtBytes(f.size); }).join(', ') + '; wpisow w dzienniku ' + (app.entries == null ? '?' : app.entries) + ', w kolejce ' + (app.queued == null ? '?' : app.queued) + ', z bledem transkrypcji ' + (app.withError == null ? '?' : app.withError)
-                                + (problems.length ? '. PROBLEMY: ' + problems.join('; ') : ''),
+                            say: problems.length ? 'Model nie jest w pełni pobrany: ' + problems.join('; ') + '. Pobierz go ponownie w Ustawieniach.' : 'Model jest pobrany i kompletny (' + fmtBytes(files.reduce(function (s, f) { return s + (f.size || 0); }, 0)) + ').',
+                            detail: files.map(function (f) { return f.file + ' ' + fmtBytes(f.size); }).join(', ') + '; wpisów w dzienniku ' + (app.entries == null ? '?' : app.entries) + ', w kolejce ' + (app.queued == null ? '?' : app.queued) + ', z błędem przepisywania ' + (app.withError == null ? '?' : app.withError),
                             data: { files: files, app: app, problems: problems }
                         };
                     });
@@ -566,48 +708,152 @@
             }
         },
         {
-            title: 'Ladowanie modelu',
-            text: 'Zaladuje model do pamieci. Jesli go nie ma na telefonie, zostanie pobrany (ok. 107 MB, zalecane Wi-Fi). To moze potrwac minute lub dwie.',
-            button: 'Zaladuj model',
+            icon: '⚙️', title: 'Model mowy: uruchomienie',
+            text: 'Załaduję model do pamięci. Jeśli go nie ma na telefonie, zostanie pobrany (ok. 107 MB, lepiej na Wi-Fi). Może to potrwać minutę lub dwie.',
+            button: 'Uruchom model',
             run: function (ctx, h) {
                 progressLog = [];
                 var t0 = performance.now();
                 var timer = setInterval(function () {
                     var last = progressLog[progressLog.length - 1];
-                    h.note(last && last.total ? 'pobieranie ' + Math.round(last.loaded / last.total * 100) + '%' : 'laduje... ' + Math.round((performance.now() - t0) / 1000) + ' s');
-                }, 500);
-                return withTimeout(loadModel(), 300000, 'ladowanie modelu').then(function (d) {
+                    if (last && last.total) { h.note('Pobieranie… ' + Math.round(last.loaded / last.total * 100) + '%'); h.progress(last.loaded / last.total); }
+                    else h.note('Ładuję model… ' + Math.round((performance.now() - t0) / 1000) + ' s');
+                }, 400);
+                return withTimeout(loadModel(), 300000, 'ładowanie modelu').then(function () {
                     clearInterval(timer);
                     ctx.modelLoaded = true;
                     var downloaded = progressLog.length > 0;
+                    var ms = Math.round(performance.now() - t0);
                     return {
                         status: downloaded && ctx.modelCached ? 'warn' : 'ok',
-                        detail: 'zaladowany w ' + Math.round(performance.now() - t0) + ' ms' + (downloaded ? ', pobrano z sieci' + (ctx.modelCached ? ' mimo kompletnych plikow w pamieci' : '') : ', z pamieci telefonu'),
-                        data: { ms: Math.round(performance.now() - t0), downloaded: downloaded }
+                        say: downloaded ? 'Model został pobrany i uruchomiony (' + (ms / 1000).toFixed(0) + ' s).' : 'Model uruchomił się z pamięci telefonu w ' + (ms / 1000).toFixed(1) + ' s.',
+                        detail: 'załadowany w ' + ms + ' ms' + (downloaded ? ', pobrano z sieci' + (ctx.modelCached ? ' mimo kompletnych plików w pamięci' : '') : ', z pamięci telefonu'),
+                        data: { ms: ms, downloaded: downloaded }
                     };
-                }, function (e) { clearInterval(timer); throw e; });
+                }, function (e) {
+                    clearInterval(timer);
+                    return { status: 'fail', say: 'Model nie chce się uruchomić: ' + msg(e) + '.', detail: msg(e) };
+                });
             }
         },
         {
-            title: 'Przepisanie nagrania',
-            text: 'Model przepisze Twoje 10-sekundowe nagranie na tekst. Wynik (tekst) zostanie wyslany razem z raportem.',
+            icon: '📝', title: 'Model czyta zapisane nagranie',
+            text: 'Wczytam nagranie z dziennika (nie prosto z mikrofonu), a model zamieni je na tekst. To dokładnie ta droga, którą idzie każdy Twój wpis.',
             button: 'Przepisz nagranie',
             run: function (ctx) {
-                if (!ctx.modelLoaded) return { status: 'skip', detail: 'model nie zaladowany' };
-                if (!ctx.rec || !ctx.rec.samples) return { status: 'skip', detail: 'brak nagrania z wczesniejszego kroku' };
+                if (!ctx.appDb || !ctx.testName) return { status: 'skip', say: 'Pominięte, bo zapis w dzienniku się nie udał.', detail: 'brak wpisu testowego' };
+                return getAll(ctx.appDb, 'audio').then(function (all) {
+                    var a = all.filter(function (x) { return x.fileName === ctx.testName; })[0];
+                    if (!a) throw new Error('nagrania nie ma w bazie');
+                    return decodeTo16k(a.blob);
+                }).then(function (d) {
+                    var data = { decodedSeconds: Math.round(d.duration * 10) / 10, peak: Math.round(d.peak * 1000) / 1000 };
+                    if (!ctx.modelLoaded) return { status: 'skip', say: 'Nagranie z dziennika da się odczytać, ale model nie jest uruchomiony, więc nie przepisałem.', detail: JSON.stringify(data), data: data };
+                    if (ctx.test && ctx.test.synthetic) return { status: 'warn', say: 'Dźwięk testowy odczytany, ale bez prawdziwej mowy nie ma czego przepisać.', detail: JSON.stringify(data), data: data };
+                    var t0 = performance.now();
+                    return withTimeout(transcribe(d.samples), 180000, 'przepisywanie').then(function (r) {
+                        var text = String(r.text || '').trim();
+                        data.ms = Math.round(performance.now() - t0);
+                        data.text = text;
+                        data.words = text ? text.split(/\s+/).length : 0;
+                        return {
+                            status: text ? 'ok' : 'warn',
+                            say: text ? 'Model zrozumiał nagranie. Usłyszał: „' + text + '”' : 'Model nic nie rozpoznał (cisza albo za cicho).',
+                            detail: data.ms + ' ms dla nagrania ' + data.decodedSeconds + ' s; rozpoznano ' + data.words + ' słów',
+                            data: data
+                        };
+                    });
+                }, function (e) {
+                    return { status: 'fail', say: 'Model nie mógł odczytać zapisanego nagrania: ' + msg(e) + '.', detail: msg(e) };
+                });
+            }
+        },
+        {
+            icon: '🗂️', title: 'Kopia zapasowa',
+            text: 'Zrobię prawdziwą kopię zapasową całego dziennika (z nagraniami), sprawdzę, czy jest w niej wpis testowy, i wczytam ją z powrotem. Nic się nie zdubluje. Przy dużym dzienniku to może chwilę potrwać.',
+            button: 'Sprawdź kopię zapasową',
+            run: function (ctx, h) {
+                var app = window.lucidApp;
+                if (!app || !app.exportBackup || !app.importBackup) return { status: 'warn', say: 'Ta wersja aplikacji nie pozwala przetestować kopii. Zaktualizuj aplikację i powtórz.', detail: 'brak window.lucidApp' };
+                var data = {};
                 var t0 = performance.now();
-                return withTimeout(transcribe(ctx.rec.samples), 180000, 'przepisywanie').then(function (d) {
-                    var text = String(d.text || '').trim();
-                    var ms = Math.round(performance.now() - t0);
+                h.note('Tworzę kopię…');
+                return withTimeout(app.exportBackup(true), 180000, 'tworzenie kopii').then(function (blob) {
+                    data.exportMs = Math.round(performance.now() - t0);
+                    data.size = blob.size;
+                    return blob.slice(0, 4).arrayBuffer().then(function (head) {
+                        var h4 = new Uint8Array(head);
+                        data.isZip = h4[0] === 0x50 && h4[1] === 0x4b;
+                        // the file list of a zip is at its end
+                        return blob.slice(Math.max(0, blob.size - 262144)).arrayBuffer();
+                    }).then(function (tail) {
+                        var txt = new TextDecoder('latin1').decode(tail);
+                        data.hasJson = txt.indexOf('lucid-data.json') >= 0;
+                        data.hasTestAudio = ctx.testName ? txt.indexOf('audio/' + ctx.testName) >= 0 : null;
+                        data.canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([blob], 'lucid.zip', { type: 'application/zip' })] }));
+                        if (!data.isZip) throw new Error('kopia nie jest poprawnym plikiem zip');
+                        if (!data.hasJson) throw new Error('w kopii nie ma pliku z wpisami');
+                        if (ctx.testName && !data.hasTestAudio) throw new Error('w kopii brakuje nagrania wpisu testowego');
+                        if (ctx.test && blob.size < ctx.test.blob.size) throw new Error('kopia (' + blob.size + ' B) jest mniejsza niż samo nagranie testowe');
+                        h.note('Wczytuję kopię z powrotem…');
+                        var t1 = performance.now();
+                        return withTimeout(app.importBackup(new File([blob], 'lucid-diag.zip', { type: 'application/zip' })), 180000, 'wczytanie kopii').then(function (rep) {
+                            data.importMs = Math.round(performance.now() - t1);
+                            data.import = rep;
+                        });
+                    });
+                }).then(function () {
+                    var rep = data.import;
+                    var dup = rep.imported > 0;
+                    var why = [];
+                    if (rep.failed) why.push(rep.failed + ' wpisów nie dało się wczytać');
+                    if (dup) why.push('kopia dodała ' + rep.imported + ' wpisów, które już były (duplikaty)');
+                    if (!data.canShare) why.push('ten telefon nie pokaże okna „Zapisz w Plikach”, kopia zapisze się jako pobranie');
                     return {
-                        status: text ? 'ok' : 'warn',
-                        detail: ms + ' ms dla nagrania ' + ctx.rec.duration + ' s; rozpoznano: ' + JSON.stringify(text) + (text ? '' : ' (pusty wynik)'),
-                        data: { ms: ms, audioSeconds: ctx.rec.duration, text: text, words: text ? text.split(/\s+/).length : 0 }
+                        status: rep.failed || dup ? 'fail' : (data.canShare ? 'ok' : 'warn'),
+                        say: why.length ? 'Kopia powstaje, ale: ' + why.join('; ') + '.' : 'Kopia zapasowa działa: powstała (' + fmtBytes(data.size) + '), zawiera nagrania i da się ją wczytać z powrotem bez duplikatów.',
+                        detail: 'kopia ' + fmtBytes(data.size) + ' w ' + data.exportMs + ' ms; wczytanie ' + data.importMs + ' ms: nowych ' + rep.imported + ', pominiętych ' + rep.skipped + ', błędów ' + rep.failed + ', bez nagrania ' + rep.audioMissing + '; okno udostępniania plików: ' + (data.canShare ? 'tak' : 'nie'),
+                        data: data
                     };
+                }, function (e) {
+                    return { status: 'fail', say: 'Kopia zapasowa nie działa: ' + msg(e) + '.', detail: msg(e), data: data };
+                });
+            }
+        },
+        {
+            icon: '🧹', title: 'Sprzątanie', auto: true,
+            run: function (ctx) {
+                return cleanup(ctx).then(function (r) {
+                    ctx.cleaned = true;
+                    var ok = r.leftover === 0 && (ctx.baseEntries == null || r.entriesNow === ctx.baseEntries);
+                    return {
+                        status: ok ? 'ok' : 'warn',
+                        say: ok ? 'Wpis testowy usunięty, Twój dziennik jest bez zmian (' + r.entriesNow + ' wpisów).' : 'Nie udało się w pełni posprzątać po teście: zostało ' + r.leftover + ' wpisów testowych (tytuł „' + TEST_TITLE + '”). Usuń je ręcznie.',
+                        detail: 'usunięto ' + r.removed + ', wpisów teraz ' + r.entriesNow + ', przed testem ' + (ctx.baseEntries == null ? '?' : ctx.baseEntries),
+                        data: r
+                    };
+                }, function (e) {
+                    return { status: 'warn', say: 'Nie udało się posprzątać: ' + msg(e) + '. Usuń wpis „' + TEST_TITLE + '” ręcznie.', detail: msg(e) };
                 });
             }
         }
     ];
+
+    // Removes the test entry and audio from the app's database and the test database.
+    function cleanup(ctx) {
+        return deleteTestDb().then(function () {
+            var open = ctx.appDb ? Promise.resolve(ctx.appDb) : openLucidDb();
+            return open.then(function (db) {
+                ctx.appDb = db;
+                return removeTestEntries(db).then(function (removed) {
+                    return getAll(db, 'entries').then(function (entries) {
+                        var left = entries.filter(function (e) { return e.title === TEST_TITLE; }).length;
+                        return { removed: removed, leftover: left, entriesNow: entries.length };
+                    });
+                });
+            });
+        }, function () { return { removed: 0, leftover: 0, entriesNow: null }; });
+    }
 
     // ---- running the wizard -----------------------------------------------------------------------------
 
@@ -623,7 +869,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(report)
         }).then(function (r) {
-            if (!r.ok) throw new Error('serwer odpowiedzial HTTP ' + r.status);
+            if (!r.ok) throw new Error('serwer odpowiedział HTTP ' + r.status);
             return r.json();
         });
     }
@@ -632,24 +878,60 @@
 
     var CSS = ''
         + '#lucid-diag{position:fixed;inset:0;z-index:2147482500;overflow-y:auto;-webkit-overflow-scrolling:touch;background:#000;color:#fff;'
-        + 'font:14px/1.5 -apple-system,Helvetica,Arial,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}'
+        + 'font:15px/1.5 Outfit,system-ui,-apple-system,Helvetica,Arial,sans-serif;animation:ld-fade .35s ease both}'
         + '#lucid-diag *{box-sizing:border-box}'
-        + '#lucid-diag h1{font-size:22px;font-weight:300;margin:6px 0 4px}'
-        + '#lucid-diag h2{font-size:17px;font-weight:500;margin:0 0 6px}'
-        + '#lucid-diag .d-sub{color:rgba(255,255,255,.6);font-size:13px;margin:0 0 10px}'
-        + '#lucid-diag .d-row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}'
-        + '#lucid-diag button{font:inherit;color:#fff;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.1);border-radius:999px;padding:11px 18px;min-height:44px}'
-        + '#lucid-diag button.d-main{background:linear-gradient(135deg,#4A00E0,#8E2DE2);border-color:transparent}'
+        + '#lucid-diag .d-wrap{max-width:600px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px max(28px,env(safe-area-inset-bottom))}'
+        + '#lucid-diag .d-top{position:sticky;top:0;z-index:3;background:rgba(0,0,0,.92);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);padding:max(12px,env(safe-area-inset-top)) 16px 12px;margin:0 -16px}'
+        + '#lucid-diag h1{font-size:22px;font-weight:300;margin:0 0 2px}'
+        + '#lucid-diag .d-sub{color:#9a9aa6;font-size:13px;margin:0}'
+        + '#lucid-diag .d-bar{position:relative;height:8px;border-radius:4px;background:#1f1f26;overflow:hidden;margin:12px 0 6px}'
+        + '#lucid-diag .d-fill{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:4px;background:linear-gradient(135deg,#4a00e0,#8e2de2);transition:width .7s cubic-bezier(.2,.8,.2,1)}'
+        + '#lucid-diag .d-fill.run::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);animation:ld-shimmer 1.3s linear infinite}'
+        + '#lucid-diag .d-barlabel{display:flex;justify-content:space-between;color:#9a9aa6;font-size:12px}'
+        + '#lucid-diag .d-dots{display:flex;gap:5px;margin-top:8px}'
+        + '#lucid-diag .d-dot{flex:1;height:4px;border-radius:2px;background:#1f1f26;transition:background .4s,transform .4s}'
+        + '#lucid-diag .d-dot.ok{background:#34c759;animation:ld-pop .5s ease}#lucid-diag .d-dot.warn{background:#ff9f0a;animation:ld-pop .5s ease}'
+        + '#lucid-diag .d-dot.fail{background:#ff453a;animation:ld-pop .5s ease}#lucid-diag .d-dot.skip{background:#55555e}#lucid-diag .d-dot.now{background:#8e2de2}'
+        + '#lucid-diag .d-cur{border:1px solid #3b2470;border-radius:20px;padding:20px 18px;margin:16px 0;background:linear-gradient(160deg,rgba(74,0,224,.28),rgba(142,45,226,.12));animation:ld-up .5s cubic-bezier(.2,.8,.2,1) both}'
+        + '#lucid-diag .d-ico{font-size:44px;line-height:1;margin-bottom:8px;display:inline-block;animation:ld-float 3s ease-in-out infinite}'
+        + '#lucid-diag h2{font-size:19px;font-weight:500;margin:0 0 6px}'
+        + '#lucid-diag p{margin:0 0 10px}'
+        + '#lucid-diag .d-live{margin:10px 0;font-size:16px;color:#c9a6ff;min-height:24px}'
+        + '#lucid-diag .d-mini{height:5px;border-radius:3px;background:#1f1f26;overflow:hidden;margin:10px 0}'
+        + '#lucid-diag .d-mini i{display:block;height:100%;width:0;background:linear-gradient(135deg,#4a00e0,#8e2de2);transition:width .25s linear}'
+        + '#lucid-diag .d-row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 0}'
+        + '#lucid-diag button{font:inherit;color:#fff;border:1px solid #2a2a33;background:#1a1a1a;border-radius:14px;padding:11px 18px;min-height:46px;transition:transform .15s,opacity .2s}'
+        + '#lucid-diag button:active{transform:scale(.96)}'
+        + '#lucid-diag button.d-main{background:linear-gradient(135deg,#4a00e0,#8e2de2);border-color:transparent}'
         + '#lucid-diag button:disabled{opacity:.4}'
-        + '#lucid-diag .d-cur{border:1px solid #3b2470;border-radius:16px;padding:14px;margin:12px 0;background:rgba(142,45,226,.12)}'
-        + '#lucid-diag .d-live{margin-top:8px;font-size:15px;color:#64d2ff}'
-        + '#lucid-diag .d-step{border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:10px 12px;margin:8px 0;background:rgba(255,255,255,.04)}'
-        + '#lucid-diag .d-name{display:flex;justify-content:space-between;gap:8px;font-weight:500}'
-        + '#lucid-diag .d-detail{margin-top:4px;font-size:12px;color:rgba(255,255,255,.68);word-break:break-word;font-family:ui-monospace,Menlo,monospace}'
-        + '#lucid-diag .s-ok{color:#34c759}#lucid-diag .s-warn{color:#ff9f0a}#lucid-diag .s-fail{color:#ff453a}#lucid-diag .s-skip{color:#8e8e93}#lucid-diag .s-run{color:#64d2ff}'
-        + '#lucid-diag .d-sum{margin:10px 0;font-size:15px}';
+        + '#lucid-diag .d-res{text-align:center;padding:6px 0}'
+        + '#lucid-diag .d-badge{width:76px;height:76px;border-radius:50%;margin:0 auto 12px;display:grid;place-items:center;font-size:40px;font-weight:700;animation:ld-badge .6s cubic-bezier(.2,1.4,.4,1) both}'
+        + '#lucid-diag .d-badge.ok{background:rgba(52,199,89,.18);color:#34c759;box-shadow:0 0 0 0 rgba(52,199,89,.5);animation:ld-badge .6s cubic-bezier(.2,1.4,.4,1) both,ld-ring 1.2s ease-out .3s}'
+        + '#lucid-diag .d-badge.warn{background:rgba(255,159,10,.18);color:#ff9f0a}'
+        + '#lucid-diag .d-badge.fail{background:rgba(255,69,58,.18);color:#ff453a;animation:ld-badge .6s cubic-bezier(.2,1.4,.4,1) both,ld-shake .5s ease .5s}'
+        + '#lucid-diag .d-badge.skip{background:#1f1f26;color:#8e8e93}'
+        + '#lucid-diag .d-say{font-size:16px;margin:0 6px 4px}'
+        + '#lucid-diag .d-hist{margin-top:6px}'
+        + '#lucid-diag .d-step{display:flex;gap:10px;align-items:flex-start;border:1px solid #262626;border-radius:16px;padding:11px 13px;margin:8px 0;background:#121212;animation:ld-up .45s cubic-bezier(.2,.8,.2,1) both}'
+        + '#lucid-diag .d-sico{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:700;margin-top:1px}'
+        + '#lucid-diag .d-sico.ok{background:rgba(52,199,89,.18);color:#34c759}#lucid-diag .d-sico.warn{background:rgba(255,159,10,.18);color:#ff9f0a}'
+        + '#lucid-diag .d-sico.fail{background:rgba(255,69,58,.18);color:#ff453a}#lucid-diag .d-sico.skip{background:#1f1f26;color:#8e8e93}'
+        + '#lucid-diag .d-sbody{flex:1;min-width:0}#lucid-diag .d-sname{font-weight:500}#lucid-diag .d-ssay{font-size:14px;color:#c9c9d6;word-break:break-word}'
+        + '#lucid-diag details{margin-top:4px}#lucid-diag summary{font-size:12px;color:#9a9aa6;cursor:pointer}'
+        + '#lucid-diag .d-detail{margin-top:4px;font-size:11px;color:#9a9aa6;word-break:break-word;font-family:ui-monospace,Menlo,monospace}'
+        + '#lucid-diag .d-final{text-align:center;border:1px solid #3b2470;border-radius:20px;padding:22px 16px;margin:16px 0;background:linear-gradient(160deg,rgba(74,0,224,.28),rgba(142,45,226,.12));animation:ld-up .5s cubic-bezier(.2,.8,.2,1) both}'
+        + '#lucid-diag .d-final .d-row{justify-content:center}'
+        + '@keyframes ld-fade{from{opacity:0}to{opacity:1}}'
+        + '@keyframes ld-up{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}'
+        + '@keyframes ld-shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}'
+        + '@keyframes ld-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}'
+        + '@keyframes ld-pop{0%{transform:scaleY(1)}50%{transform:scaleY(2.4)}100%{transform:scaleY(1)}}'
+        + '@keyframes ld-badge{from{opacity:0;transform:scale(.3) rotate(-25deg)}to{opacity:1;transform:none}}'
+        + '@keyframes ld-ring{from{box-shadow:0 0 0 0 rgba(52,199,89,.5)}to{box-shadow:0 0 0 28px rgba(52,199,89,0)}}'
+        + '@keyframes ld-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-7px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}'
+        + '@media (prefers-reduced-motion:reduce){#lucid-diag *{animation-duration:.01ms!important;transition-duration:.01ms!important}}';
 
-    var STATUS = { ok: 'OK', warn: 'UWAGA', fail: 'BLAD', skip: 'POMINIETO', run: '...' };
+    var MARK = { ok: '✓', warn: '!', fail: '✕', skip: '–' };
 
     function el(tag, cls, text) {
         var n = document.createElement(tag);
@@ -667,46 +949,70 @@
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-label', 'Diagnostyka Lucid');
         panel.appendChild(style);
-        panel.appendChild(el('h1', null, 'Diagnostyka Lucid'));
-        panel.appendChild(el('p', 'd-sub', 'Przeprowadze Cie krok po kroku. Wynik kazdego kroku od razu idzie na serwer. Tresc wpisow nie jest wysylana.'));
-        var sum = el('div', 'd-sum');
-        var sendLine = el('div', 'd-sub');
-        var cur = el('div', 'd-cur');
-        var list = el('div');
-        var row = el('div', 'd-row');
-        var bCopy = el('button', null, 'Kopiuj raport');
-        var bResend = el('button', null, 'Wyslij ponownie');
-        var bClose = el('button', null, 'Zamknij');
-        [bCopy, bResend, bClose].forEach(function (b) { b.type = 'button'; row.appendChild(b); });
-        bCopy.disabled = true;
-        bResend.disabled = true;
-        [sum, cur, list, sendLine, row].forEach(function (n) { panel.appendChild(n); });
+        var wrap = el('div', 'd-wrap');
+        panel.appendChild(wrap);
+
+        var top = el('div', 'd-top');
+        top.appendChild(el('h1', null, 'Diagnostyka'));
+        top.appendChild(el('p', 'd-sub', 'Przeprowadzę Cię krok po kroku. Treść Twoich snów nie jest wysyłana.'));
+        var bar = el('div', 'd-bar');
+        var fill = el('div', 'd-fill');
+        bar.appendChild(fill);
+        top.appendChild(bar);
+        var barLabel = el('div', 'd-barlabel');
+        var labelL = el('span');
+        var labelR = el('span');
+        barLabel.appendChild(labelL);
+        barLabel.appendChild(labelR);
+        top.appendChild(barLabel);
+        var dotsEl = el('div', 'd-dots');
+        var dots = STEPS.map(function () { var d = el('div', 'd-dot'); dotsEl.appendChild(d); return d; });
+        top.appendChild(dotsEl);
+        wrap.appendChild(top);
+
+        var cur = el('div');
+        var hist = el('div', 'd-hist');
+        var sendLine = el('p', 'd-sub');
+        sendLine.style.textAlign = 'center';
+        wrap.appendChild(cur);
+        wrap.appendChild(hist);
+        wrap.appendChild(sendLine);
         document.body.appendChild(panel);
         var prevOverflow = document.documentElement.style.overflow;
         document.documentElement.style.overflow = 'hidden';
 
         var report = {
-            app: 'lucid', version: 2, id: randomId(), startedAt: new Date().toISOString(),
+            app: 'lucid', version: 3, id: randomId(), startedAt: new Date().toISOString(),
             page: location.href, steps: [], errors: errors.slice(-30)
         };
         var ctx = {};
         var idx = 0;
         var closed = false;
         var sendChain = Promise.resolve();
+        var bCopy = null, bResend = null;
 
-        function renderList() {
-            list.textContent = '';
-            report.steps.forEach(function (st) {
-                var box = el('div', 'd-step');
-                var name = el('div', 'd-name');
-                name.appendChild(el('span', null, st.name));
-                name.appendChild(el('span', 's-' + st.status, STATUS[st.status] + (st.ms ? ' ' + st.ms + ' ms' : '')));
-                box.appendChild(name);
-                if (st.detail) box.appendChild(el('div', 'd-detail', st.detail));
-                list.appendChild(box);
-            });
-            var s = summarize(report);
-            sum.textContent = 'OK ' + s.ok + '  UWAGA ' + s.warn + '  BLAD ' + s.fail + '  POMINIETO ' + s.skip;
+        function setProgress(done, running) {
+            var frac = Math.min(1, (done + (running ? 0.55 : 0)) / STEPS.length);
+            fill.style.width = Math.round(frac * 100) + '%';
+            fill.className = 'd-fill' + (running ? ' run' : '');
+            labelL.textContent = done >= STEPS.length ? 'Gotowe' : 'Krok ' + (done + 1) + ' z ' + STEPS.length;
+            labelR.textContent = Math.round(Math.min(1, done / STEPS.length) * 100) + '%';
+        }
+
+        function addHist(entry, step) {
+            var box = el('div', 'd-step');
+            box.appendChild(el('div', 'd-sico ' + entry.status, MARK[entry.status] || '?'));
+            var body = el('div', 'd-sbody');
+            body.appendChild(el('div', 'd-sname', step.title));
+            body.appendChild(el('div', 'd-ssay', entry.say || ''));
+            if (entry.detail) {
+                var det = el('details');
+                det.appendChild(el('summary', null, 'Szczegóły techniczne'));
+                det.appendChild(el('div', 'd-detail', entry.detail + (entry.ms ? ' [' + entry.ms + ' ms]' : '')));
+                body.appendChild(det);
+            }
+            box.appendChild(body);
+            hist.insertBefore(box, hist.firstChild);
         }
 
         // One POST at a time, in order; the line shows the state of the latest one.
@@ -714,112 +1020,174 @@
             report.errors = errors.slice(-30);
             report.summary = summarize(report);
             var snapshot = JSON.parse(JSON.stringify(report));
-            sendLine.textContent = 'Wysylam wynik na serwer...';
-            sendChain = sendChain.then(function () { return send(snapshot); }).then(function (r) {
-                sendLine.textContent = 'Wynik wyslany na serwer (' + report.id + ', plik ' + r.file + ').';
+            sendLine.textContent = 'Wysyłam wynik na serwer…';
+            sendChain = sendChain.then(function () { return send(snapshot); }).then(function () {
+                sendLine.textContent = '✓ Wynik wysłany na serwer';
             }, function (e) {
-                sendLine.textContent = 'NIE wyslano na serwer: ' + msg(e) + '. Uzyj "Kopiuj raport" i wklej do rozmowy.';
+                sendLine.textContent = 'Nie udało się wysłać na serwer (' + msg(e) + '). Użyj „Kopiuj raport” i wklej do rozmowy.';
             });
             return sendChain;
         }
 
+        function showFinal() {
+            report.finishedAt = new Date().toISOString();
+            setProgress(STEPS.length, false);
+            var s = summarize(report);
+            cur.textContent = '';
+            var box = el('div', 'd-final');
+            var worst = s.fail ? 'fail' : (s.warn ? 'warn' : 'ok');
+            box.appendChild(el('div', 'd-badge ' + worst, MARK[worst]));
+            box.appendChild(el('h2', null, worst === 'ok' ? 'Wszystko działa' : (worst === 'warn' ? 'Działa, ale są uwagi' : 'Znaleziono problemy')));
+            box.appendChild(el('p', 'd-sub', 'OK: ' + s.ok + '  ·  Uwagi: ' + s.warn + '  ·  Błędy: ' + s.fail + '  ·  Pominięte: ' + s.skip + '. Wszystkie wyniki są na serwerze.'));
+            var row = el('div', 'd-row');
+            bCopy = el('button', null, 'Kopiuj raport');
+            bResend = el('button', null, 'Wyślij ponownie');
+            var bClose = el('button', 'd-main', 'Zamknij');
+            [bCopy, bResend, bClose].forEach(function (b) { b.type = 'button'; row.appendChild(b); });
+            box.appendChild(row);
+            cur.appendChild(box);
+            panel.scrollTop = 0;
+            bResend.addEventListener('click', sendNow);
+            bCopy.addEventListener('click', function () {
+                var text = JSON.stringify(report, null, 2);
+                var ok = function () { bCopy.textContent = 'Skopiowano ✓'; };
+                var fallback = function () {
+                    var ta = el('textarea');
+                    ta.value = text;
+                    ta.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:40%;z-index:5;background:#111;color:#fff';
+                    panel.appendChild(ta);
+                    ta.focus();
+                    ta.select();
+                    try { document.execCommand('copy'); ok(); } catch (e) { bCopy.textContent = 'Zaznacz tekst i skopiuj ręcznie'; }
+                };
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, fallback);
+                else fallback();
+            });
+            bClose.addEventListener('click', close);
+            sendNow();
+        }
+
+        function close() {
+            closed = true;
+            stopWorker();
+            var done = ctx.cleaned ? Promise.resolve() : cleanup(ctx);
+            done.then(function () { if (ctx.appDb) { try { ctx.appDb.close(); } catch (e) { /* ignore */ } } });
+            document.documentElement.style.overflow = prevOverflow;
+            if (panel.parentNode) panel.parentNode.removeChild(panel);
+        }
+
+        // The top-left close button for leaving in the middle.
+        var bX = el('button', null, '✕');
+        bX.type = 'button';
+        bX.setAttribute('aria-label', 'Zamknij diagnostykę');
+        bX.style.cssText = 'position:absolute;right:16px;top:max(12px,env(safe-area-inset-top));min-height:36px;padding:4px 12px;border-radius:12px';
+        bX.addEventListener('click', close);
+        top.appendChild(bX);
+
         function showStep() {
             if (closed) return;
-            cur.textContent = '';
-            if (idx >= STEPS.length) {
-                report.finishedAt = new Date().toISOString();
-                cur.appendChild(el('h2', null, 'Koniec diagnostyki'));
-                cur.appendChild(el('p', 'd-sub', 'Wszystkie wyniki sa na serwerze. Mozesz tez skopiowac raport.'));
-                sendNow();
-                return;
-            }
+            setProgress(idx, false);
+            dots.forEach(function (d, i) { if (i === idx) d.classList.add('now'); });
+            if (idx >= STEPS.length) { showFinal(); return; }
             var step = STEPS[idx];
-            cur.appendChild(el('div', 'd-sub', 'Krok ' + (idx + 1) + ' z ' + STEPS.length));
-            cur.appendChild(el('h2', null, step.title));
-            if (step.text) cur.appendChild(el('p', null, step.text));
+            cur.textContent = '';
+            var card = el('div', 'd-cur');
+            card.appendChild(el('div', 'd-ico', step.icon));
+            card.appendChild(el('h2', null, step.title));
+            if (step.text) card.appendChild(el('p', null, step.text));
             var live = el('div', 'd-live');
-            cur.appendChild(live);
+            var mini = el('div', 'd-mini');
+            var miniFill = el('i');
+            mini.appendChild(miniFill);
+            mini.style.display = 'none';
+            card.appendChild(live);
+            card.appendChild(mini);
             var btns = el('div', 'd-row');
             var bGo = el('button', 'd-main', step.button || 'Dalej');
             bGo.type = 'button';
             btns.appendChild(bGo);
             var bSkip = null;
             if (!step.auto) {
-                bSkip = el('button', null, 'Pomin');
+                bSkip = el('button', null, 'Pomiń');
                 bSkip.type = 'button';
                 btns.appendChild(bSkip);
             }
-            cur.appendChild(btns);
+            card.appendChild(btns);
+            cur.appendChild(card);
+            panel.scrollTop = 0;
 
             var entry = null;
-            function finish(status, detail, data, t0) {
+            function advance() { idx++; showStep(); }
+
+            function finish(res, t0) {
+                var status = res.status || 'ok';
                 entry.status = status;
-                entry.detail = detail == null ? '' : String(detail);
-                if (data) entry.data = data;
+                entry.say = res.say || '';
+                entry.detail = res.detail == null ? '' : String(res.detail);
+                if (res.data) entry.data = JSON.parse(JSON.stringify(res.data, function (k, v) { return k.charAt(0) === '_' ? undefined : v; }));
                 entry.ms = Math.round(performance.now() - t0);
-                renderList();
-                idx++;
+                dots[idx].classList.remove('now');
+                dots[idx].classList.add(status);
+                setProgress(idx + 1, false);
                 sendNow();
-                bCopy.disabled = false;
-                bResend.disabled = false;
-                // Move on right away; the POST continues in the background.
-                setTimeout(showStep, 300);
+                // result card: animated badge + plain-language sentence; good results move on by themselves
+                cur.textContent = '';
+                var rc = el('div', 'd-cur');
+                var r = el('div', 'd-res');
+                r.appendChild(el('div', 'd-badge ' + status, MARK[status]));
+                r.appendChild(el('h2', null, step.title));
+                r.appendChild(el('p', 'd-say', entry.say));
+                rc.appendChild(r);
+                var rb = el('div', 'd-row');
+                rb.style.justifyContent = 'center';
+                var bNext = el('button', 'd-main', idx + 1 >= STEPS.length ? 'Zakończ' : 'Dalej');
+                bNext.type = 'button';
+                rb.appendChild(bNext);
+                rc.appendChild(rb);
+                cur.appendChild(rc);
+                addHist(entry, step);
+                var moved = false;
+                var next = function () { if (moved) return; moved = true; advance(); };
+                bNext.addEventListener('click', next);
+                if (status === 'ok') setTimeout(next, 1600);
+                else if (status === 'skip') setTimeout(next, 1600);
             }
+
             function go() {
                 bGo.disabled = true;
                 if (bSkip) bSkip.disabled = true;
                 var t0 = performance.now();
-                entry = { name: step.title, status: 'run', detail: '', ms: 0 };
+                entry = { name: step.title, status: 'run', say: '', detail: '', ms: 0 };
                 report.steps.push(entry);
-                renderList();
+                setProgress(idx, true);
                 resetStall();
-                var h = { note: function (t) { live.textContent = t; } };
+                live.textContent = step.auto ? 'Sprawdzam…' : 'Pracuję…';
+                var h = {
+                    note: function (t) { live.textContent = t; },
+                    progress: function (f) { mini.style.display = ''; miniFill.style.width = Math.round(f * 100) + '%'; }
+                };
                 var res;
                 try { res = Promise.resolve(step.run(ctx, h)); } catch (e) { res = Promise.reject(e); }
                 withTimeout(res, 330000, step.title).then(function (r) {
-                    r = r || {};
-                    finish(r.status || 'ok', r.detail, r.data, t0);
+                    finish(r || {}, t0);
                 }, function (e) {
-                    finish('fail', msg(e), null, t0);
+                    finish({ status: 'fail', say: 'Ten krok się nie powiódł: ' + msg(e) + '.', detail: msg(e) }, t0);
                 });
             }
             bGo.addEventListener('click', go);
             if (bSkip) bSkip.addEventListener('click', function () {
-                entry = { name: step.title, status: 'skip', detail: 'pominiete przez uzytkownika', ms: 0 };
+                entry = { name: step.title, status: 'skip', say: 'Pominięte na Twoją prośbę.', detail: '', ms: 0 };
                 report.steps.push(entry);
-                renderList();
-                idx++;
+                dots[idx].classList.remove('now');
+                dots[idx].classList.add('skip');
+                addHist(entry, step);
                 sendNow();
-                showStep();
+                advance();
             });
-            if (step.auto) go();
+            if (step.auto) setTimeout(go, 500);
         }
 
-        bResend.addEventListener('click', sendNow);
-        bCopy.addEventListener('click', function () {
-            var text = JSON.stringify(report, null, 2);
-            var ok = function () { bCopy.textContent = 'Skopiowano'; };
-            var fallback = function () {
-                var ta = el('textarea');
-                ta.value = text;
-                ta.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:40%;z-index:1;background:#111;color:#fff';
-                panel.appendChild(ta);
-                ta.focus();
-                ta.select();
-                try { document.execCommand('copy'); ok(); } catch (e) { bCopy.textContent = 'Zaznacz tekst i skopiuj recznie'; }
-            };
-            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, fallback);
-            else fallback();
-        });
-        bClose.addEventListener('click', function () {
-            closed = true;
-            stopWorker();
-            deleteTestDb();
-            document.documentElement.style.overflow = prevOverflow;
-            if (panel.parentNode) panel.parentNode.removeChild(panel);
-        });
-
-        renderList();
+        setProgress(0, false);
         showStep();
     }
 
