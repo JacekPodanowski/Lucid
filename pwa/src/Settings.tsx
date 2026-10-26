@@ -4,16 +4,42 @@ import { db } from './db';
 import { ensureLoaded, MODELS, runQueue, setAsrModel, useAsr } from './asr';
 import { exportBackup, importBackup, saveFile } from './backup';
 import { fmtDur, WEEKDAYS } from './logic';
+import { applyUpdate, fetchLatestBuild } from './UpdateBanner';
 
 export function Settings() {
   return (
     <div className="screen">
       <h1>Ustawienia</h1>
+      <Update />
       <ModelCard />
       <Categories />
       <Backup />
       <Diagnostics />
       <Stats />
+    </div>
+  );
+}
+
+function Update() {
+  const [state, setState] = useState<'idle' | 'checking' | 'latest' | 'new' | 'offline'>('idle');
+  const v = __BUILD_ID__;
+  const when = v.length >= 12 ? `${v.slice(6, 8)}.${v.slice(4, 6)}.${v.slice(0, 4)} ${v.slice(8, 10)}:${v.slice(10, 12)}` : v;
+  return (
+    <div className="card">
+      <h2>Aktualizacja</h2>
+      <p className="dim">Wersja z {when}.</p>
+      <div className="row wrap">
+        {state === 'new'
+          ? <button className="primary" onClick={() => void applyUpdate()}>Zaktualizuj teraz</button>
+          : <button disabled={state === 'checking'} onClick={async () => {
+            setState('checking');
+            const b = await fetchLatestBuild();
+            setState(b == null ? 'offline' : b !== v ? 'new' : 'latest');
+          }}>{state === 'checking' ? 'Sprawdzam…' : 'Sprawdź aktualizację'}</button>}
+      </div>
+      {state === 'latest' && <p>Masz najnowszą wersję.</p>}
+      {state === 'new' && <p>Jest nowa wersja. Twoje wpisy zostają na telefonie.</p>}
+      {state === 'offline' && <p className="err">Nie udało się sprawdzić (brak internetu?).</p>}
     </div>
   );
 }
