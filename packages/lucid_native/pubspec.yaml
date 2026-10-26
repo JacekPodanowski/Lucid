@@ -1,0 +1,21 @@
+name: lucid_native
+description: "Lucid's own Android code that must also work in WorkManager background engines: m4a decoding, battery state and the quality-transcription progress notification."
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.8.1
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.lucid.lucid_native
+        pluginClass: LucidNativePlugin
+      ios:
+        pluginClass: LucidNativePlugin
