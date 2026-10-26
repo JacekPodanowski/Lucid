@@ -208,7 +208,8 @@
 
     // Records REC_SECONDS from the microphone and then does what the app does with a recording. `order`:
     //   'app' - stop the tracks and close the audio context first, then MediaRecorder.stop() (what Recorder.tsx does)
-    //   'alt' - MediaRecorder.stop() first, release the microphone after it has stopped
+    //   'nometer' - like 'app' but without the AudioContext level meter on the microphone (iOS Safari can record 0 B
+    //               when an AudioContext reads the same stream)
     // Every stage is timed and has its own timeout, so the report names the stage that froze.
     function recordTest(order, h) {
         var st = { order: order, mime: '', stages: {}, chunks: 0 };
@@ -241,7 +242,7 @@
             st.mime = pickMime();
             rec = st.mime ? new MediaRecorder(stream, { mimeType: st.mime }) : new MediaRecorder(stream);
             rec.ondataavailable = function (e) { if (e.data && e.data.size) { chunks.push(e.data); st.chunks++; } };
-            if (AC) {
+            if (AC && order !== 'nometer') {
                 // the app draws a level meter from an analyser while recording
                 ctx = new AC();
                 var an = ctx.createAnalyser();
@@ -266,7 +267,7 @@
                 h.note('koncze nagranie...');
                 resetStall();
                 var tStop = performance.now();
-                if (order === 'app') release();
+                if (order !== 'alt') release();
                 st.stateBeforeStop = rec.state;
                 try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { st.stopError = msg(e); }
                 return withTimeout(stopped, 8000, 'MediaRecorder nie wywolal onstop').then(function (tDone) {
@@ -278,7 +279,7 @@
                 });
             });
         }).then(function () {
-            if (order !== 'app') release();
+            if (order === 'alt') release();
             return stage('zlozenie pliku', function () {
                 st.blob = new Blob(chunks, { type: st.mime || (chunks[0] && chunks[0].type) || '' });
                 st.size = st.blob.size;
@@ -404,8 +405,7 @@
             title: title, text: text, button: button, optional: optional,
             run: function (ctx, h) {
                 return recordTest(order, h).then(function (st) {
-                    if (order === 'app') ctx.rec = st;
-                    else if (!ctx.rec) ctx.rec = st;
+                    if (order === 'app' || !ctx.rec || !ctx.rec.samples) ctx.rec = st;
                     var bad = st.maxStallMs > 3000 || st.peak < 0.001 || st.duration < REC_SECONDS - 3;
                     var why = [];
                     if (st.maxStallMs > 3000) why.push('ekran byl zamrozony ' + Math.round(st.maxStallMs / 1000) + ' s');
@@ -515,8 +515,8 @@
         recStep('app', 'Nagranie ' + REC_SECONDS + ' s (tak jak w aplikacji)',
             'Dotknij przycisku i przez ' + REC_SECONDS + ' sekund mow cos po polsku, np. opowiedz co jadles dzis na sniadanie. Nie blokuj ekranu. Potem sprawdze, czy nagranie sie zapisalo i ile trwal kazdy etap.',
             'Nagraj ' + REC_SECONDS + ' s', false),
-        recStep('alt', 'Nagranie ' + REC_SECONDS + ' s (inna kolejnosc zatrzymania)',
-            'To samo jeszcze raz, ale zatrzymanie nagrywania robie w innej kolejnosci. Pomaga ustalic, co zawiesza zapis. Mozesz pominac.',
+        recStep('nometer', 'Nagranie ' + REC_SECONDS + ' s (bez miernika poziomu)',
+            'To samo jeszcze raz, ale bez paska poziomu dzwieku, ktory aplikacja rysuje podczas nagrywania. Pomaga ustalic, czy on psuje nagranie.',
             'Nagraj ' + REC_SECONDS + ' s', true),
         {
             title: 'Pliki modelu mowy',
