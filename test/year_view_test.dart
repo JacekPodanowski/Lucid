@@ -51,8 +51,11 @@ void main() {
     await tester.pump();
     expect(find.text('2026'), findsOneWidget);
     expect(find.text('Styczeń'), findsOneWidget);
+    // The arrows slide a page; the year is reported when the slide ends.
     await tester.tap(find.byTooltip('Następny rok'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Poprzedni rok'));
+    await tester.pumpAndSettle();
     expect(years, [2027, 2025]);
   });
 

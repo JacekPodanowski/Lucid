@@ -88,36 +88,6 @@ Fast tier only (your decision 2026-10-16: no quality model). After the benchmark
 6. Check that "nowa linia" in your speech becomes a new line.
 7. If anything fails, send `lucid.log` (app documents) and the steps. The m4a decoder (Kotlin) has never run on a device; a decoder error shows as "Nieudane" in the model screen (with PONÓW).
 
-### Check waveform seeking and the restored decorations on the phone (T-37)
-Needs a build. In the journal: tap a card's waveform at about a quarter: it starts playing from there (time under the waveform jumps to ~25 % of the length); drag along a playing card's waveform from left to right: the white playhead and a small time follow your finger and the sound jumps to the right second; scroll the list with a finger starting on a waveform: it scrolls normally; tap the card outside the waveform: the detail opens. Do the same on the detail page. Also look at the restored look: heart at the top right of each card (tap toggles favourite), coloured round play button, "0:00 … 1:23" under the waveform with "EDYTOWANO" on edited texts, day headers "DZISIAJ / WCZORAJ / PIĄTEK, 16 PAŹDZIERNIKA" with a moon on phase days and a line, calendar days in category colours (brighter = longer recordings, glow on the longest) with the category legend. Say what you want different (e.g. the old grey unplayed waveform instead of the dimmed category colour).
-
-### Try the keyboard on the phone (T-22)
-Open every screen with a text field (search, the title dialog in the recorder, the title and text dialogs in the entry detail) and confirm the keyboard opens only when you tap a field (search opens it on its tab by design) and always closes: tap on empty space, scroll a list, press back once (closes the keyboard, the second press leaves the screen), switch tabs, close a dialog, return to the app from the background.
-
-### Check the year view in the calendar on the phone (T-28)
-Open the calendar, tap the month name (the month grid should shrink into its tile and the other tiles fade in), change years with `<` `>` and by swiping, tap a month tile to zoom back, and check there is no jank in a release/profile build. Tile gradients should follow each month's most used category colours.
-
-### Check the entry detail on the phone (T-26)
-Tap the body of a card in the journal: the detail shows title, date, tier icon, text and the audio row. Edit the title, the text and the category, favourite it with the heart (the tile on the journal then glows), press play. At the top: heart, share, the music-note button ("Otwórz plik" / "Wskaż plik") and trash. Deleting always deletes the audio file too (the dialog says so). In the recorder, stop a recording: the title dialog has "ODRZUĆ" (asks once more).
-
-### Check the rescued recordings on the PC (T-2)
-Open `C:\Users\Jacek\LucidRescue`. There is one folder per zip (235 audio files in total, all pass the header and length check, see `report.csv` in that folder). In `lucid_backup_2026_10_16_137` (the newest zip) open `recordings.csv` (separated by `;`, opens in Excel) to find recordings by title and date, and play a few `.wav` files in VLC or any player to check they match what you said. Note: the newest zip holds the same 59 recordings as `lucid_autobackup` (its data.json is identical), so it has no new recordings. The times in `lucid_backup_2026_4_9_847` and `lucid_backup_2026_3_13_1451` are 5-6 h later than in the newer zips; the newer times match the time in the file name, so the newer zips are right.
-
-### Check speed, skip, text sharing and favourites on the phone (T-29, T-30, T-31)
-Needs a build (the new `share_plus` plugin is not compiled yet; a build error there goes back to Sonnet 2). In an entry detail: play, tap the speed chip (1x, 1.25x, 1.5x, 2x, 0.75x) and "-10 s" / "+10 s". Next to "TEKST" tap the copy icon (snackbar "Skopiowano", paste elsewhere) and the share icon (system share sheet with title, date and text); the same two actions are in the multi-select bar in the journal. In the journal tap the star at the top right: only favourite entries stay, "Brak ulubionych" shows when there are none; tap again to see all.
-
-### Check the permissions on the phone (T-17)
-Start the app fresh: no permission dialog may appear at startup. Tap record: the microphone dialog appears once, and after "Allow" the recording starts. (The daily reminder was removed on 2026-10-16.)
-
-### Test the recorder on the phone (T-5)
-The recorder screen exists (T-13): `flutter run --profile --route=/recorder`. Record 10 s, switch the app to the background for a few seconds while recording, stop, and check the file plays. Also check that a recording started and then killed leaves a `lucid_rec_*.m4a` in the cache dir that `findLeftovers()` returns.
-
-### Check the auto-backup on the phone (T-25)
-Needs a build first (the `workmanager` plugin's Android side is not compiled yet). Turn on "Automatyczna kopia po każdym nagraniu" in Settings, record an entry, close the app, and about 5 minutes later check that a new `lucid-data_*.json` appears in the app's `auto_backup` folder (adb: `run-as com.lucid.lucid ls files/../app_flutter/auto_backup`, or in your chosen backup folder if the copy works from the background). Record twice within 5 minutes: only one new file should appear.
-
-### Check backup export and import on the phone (T-16)
-Needs a build (Kotlin `BackupChannel.kt` is not compiled yet; the next `flutter build apk` verifies it). Once a Settings screen calls `BackupService` (T-14), tap export, choose a folder (for example Download/LucidBackups), check `lucid-data_*.json` appears there; then import it on a fresh install and check entries come back and recordings whose files are still in Music/Lucid play.
-
 ### Confirm the migration before old data is deleted
 After T-24 produced `migration_report.csv` (all entries matched, no audio missing) and you checked a few recordings on the phone, tell a session "migration confirmed". Until then nothing old is deleted: not the old Isar file, the old WAV files in the app folder, nor the old backup zips (keep the zips on the PC anyway, they are small).
 **How to run it (PC, read only):** `dart run tools/verify_migration.dart "C:\Users\Jacek\Downloads\LucidBackups" <lucid-data.json> --audio <copy of Music/Lucid> --report <folder>\migration_report.csv`. The export comes from the new app (Settings > Backup > export, after the migration); copy `Music/Lucid` from the phone to the PC (a copy, the phone is not changed). The last line starts with `OK:`, `PROBLEMS:` or `INCOMPLETE:` (no `--audio` folder given).

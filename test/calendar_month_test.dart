@@ -169,35 +169,17 @@ void main() {
   String monthTitle(DateTime m) =>
       DateFormat('LLLL yyyy', 'pl_PL').format(m).toUpperCase();
 
-  testWidgets('month arrow slides to the next month and settles', (
-    tester,
-  ) async {
+  testWidgets('month arrows change the month at once', (tester) async {
     await pump(tester, scale: 1.0);
     final now = DateTime.now();
     final next = DateTime(now.year, now.month + 1);
     await tester.tap(find.byTooltip('Następny miesiąc'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    // mid-transition: both titles are in the tree and a page is dragged in
-    expect(find.text(monthTitle(now)), findsOneWidget);
-    expect(find.text(monthTitle(next)), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     expect(find.text(monthTitle(now)), findsNothing);
     expect(find.text(monthTitle(next)), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await unmount(tester);
-  });
-
-  testWidgets('swiping the grid changes the month', (tester) async {
-    await pump(tester, scale: 1.0);
-    final now = DateTime.now();
-    await tester.drag(find.byKey(kMonthGridKey), const Offset(300, 0));
+    await tester.tap(find.byTooltip('Poprzedni miesiąc'));
     await tester.pumpAndSettle();
-    expect(
-      find.text(monthTitle(DateTime(now.year, now.month - 1))),
-      findsOneWidget,
-    );
+    expect(find.text(monthTitle(now)), findsOneWidget);
     expect(tester.takeException(), isNull);
     await unmount(tester);
   });
