@@ -91,4 +91,10 @@ Development currently happens on the PC without the phone connected: use analyze
 The owner allows every session and agent to commit (2026-10-16): after a task passes its tests, commit the files you changed (by name), with a short message. Uncommitted work was lost once to a bad script edit. Never commit audio, backups, keystores or passwords.
 
 ## iPhone = PWA (2026-10-26)
-The owner replaced the sideloaded IPA with a React PWA in `pwa/`, served at `https://lucid.youreasysite.pl/` (showcase page at `/home`). Everything must run on the phone, never on vps1. Plan and rules: [docs/PWA_PLAN.md](docs/PWA_PLAN.md). Android stays Flutter. Ship: `cd pwa && npm run build`, copy `pwa/dist/.` to `YES/YourEasySite/FRONTEND/public/lucid-app/`, then `bash VPS/ship.sh --tests` in YES (only on the owner's word).
+The owner replaced the sideloaded IPA with a React PWA in `pwa/`, served at `https://lucid-app.youreasysite.pl/` (its own host, so scope and start_url stay `/`; the showcase page is `lucid.youreasysite.pl`). Everything must run on the phone, never on vps1. Plan and rules: [docs/PWA_PLAN.md](docs/PWA_PLAN.md). Android stays Flutter. Ship: run `tools/ship_pwa.ps1` (builds, copies `pwa/dist/.` to `YES/YourEasySite/FRONTEND/public/lucid-app/`), then `bash VPS/ship.sh --tests` in YES (only on the owner's word).
+
+## Rules for every session, including cloud ones (2026-10-26)
+- Never read, print or commit `.env` files or any secret.
+- No GitHub Actions: no new workflow, no trigger, no push that runs one, without the owner's yes in that conversation.
+- Push to `origin` and deploy YES (`bash VPS/ship.sh --tests`) only on the owner's word. Never push history (old model files): the repo is a history-free snapshot.
+- A cloud session cannot reach the PC, Docker or vps1: leave those steps as owner steps in TODO.md.
