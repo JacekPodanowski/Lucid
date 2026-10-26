@@ -12,6 +12,7 @@ export function Settings() {
       <ModelCard />
       <Categories />
       <Backup />
+      <Diagnostics />
       <Stats />
     </div>
   );
@@ -105,6 +106,16 @@ function Backup() {
       </div>
       {msg && <p>{msg}</p>}
       <p className="dim">Przywracanie nie nadpisuje istniejących wpisów. Przyjmuje kopię z Androida (lucid-data.json) i zip z tej aplikacji.</p>
+    </div>
+  );
+}
+
+function Diagnostics() {
+  return (
+    <div className="card">
+      <h2>Diagnostyka</h2>
+      <p className="dim">Gdy coś nie działa (np. zapis nagrania się zawiesza): przeprowadzę Cię krok po kroku przez test zapisu plików, mikrofonu, nagrania i modelu mowy. Wyniki idą na serwer, można je też skopiować.</p>
+      <button onClick={() => (window as unknown as { lucidDiag?: { open: () => void } }).lucidDiag?.open()}>Uruchom diagnostykę</button>
     </div>
   );
 }
