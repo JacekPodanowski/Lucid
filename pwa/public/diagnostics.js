@@ -183,8 +183,8 @@
     }
 
     // A 3 s test tone as a WAV file: used when no real recording exists, so saving can still be tested.
-    function synthWav() {
-        var rate = 16000, n = rate * 3, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    function synthWav(seconds) {
+        var rate = 16000, n = rate * (seconds || 3), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
         function str(o, s) { for (var i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }
         str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt '); v.setUint32(16, 16, true);
         v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
@@ -497,6 +497,28 @@
             }
         },
         {
+            icon: '🔖', title: 'Wersja aplikacji', auto: true,
+            run: function () {
+                var app = window.lucidApp;
+                var mine = app && app.build ? String(app.build) : null;
+                var data = { mine: mine };
+                return fetch('/version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (v) {
+                    data.server = v && v.build ? String(v.build) : null;
+                }, function (e) { data.versionError = msg(e); }).then(function () {
+                    var why = [];
+                    if (!mine) why.push('ta wersja aplikacji nie zgłasza numeru (jest stara)');
+                    else if (data.server && data.server !== mine) why.push('na serwerze jest nowsza wersja niż ta w telefonie');
+                    if (!data.server) why.push('nie udało się sprawdzić, jaka wersja jest na serwerze');
+                    return {
+                        status: why.length ? 'warn' : 'ok',
+                        say: why.length ? 'Uwaga: ' + why.join('; ') + '.' : 'Masz najnowszą wersję aplikacji.',
+                        detail: 'w telefonie ' + mine + ', na serwerze ' + data.server + (data.versionError ? ', błąd: ' + data.versionError : ''),
+                        data: data
+                    };
+                });
+            }
+        },
+        {
             icon: '📁', title: 'Zgoda na zapis plików',
             text: 'Aplikacja musi móc zapisywać nagrania na telefonie. Dotknij przycisku: telefon może zapytać o zgodę na trwały zapis. Potem sprawdzę, czy zapis i odczyt naprawdę działają.',
             button: 'Zezwól i sprawdź zapis',
@@ -660,6 +682,44 @@
             }
         },
         {
+            icon: '🐘', title: 'Długie nagranie (3 min)', auto: true,
+            run: function () {
+                var data = {};
+                var blob = synthWav(180);
+                data.size = blob.size;
+                resetStall();
+                var t0 = performance.now();
+                return openTestDb().then(function (db) {
+                    return tx(db, 'blobs', 'readwrite', function (t) { t.objectStore('blobs').put(blob, 'long'); })
+                        .then(function () { return tx(db, 'blobs', 'readonly', function (t) { return t.objectStore('blobs').get('long'); }); })
+                        .then(function (back) {
+                            db.close();
+                            if (!back || back.size !== blob.size) throw new Error('po odczycie rozmiar ' + (back ? back.size : 'brak') + ' zamiast ' + blob.size);
+                            data.saveMs = Math.round(performance.now() - t0);
+                        });
+                }).then(function () {
+                    var t1 = performance.now();
+                    return withTimeout(decodeTo16k(blob), 60000, 'dekodowanie 3 min').then(function (d) {
+                        data.decodeMs = Math.round(performance.now() - t1);
+                        var t2 = performance.now();
+                        computePeaks(d.samples);
+                        data.peaksMs = Math.round(performance.now() - t2);
+                    });
+                }).then(function () {
+                    data.maxStallMs = Math.round(stall.max);
+                    var slow = data.decodeMs > 15000 || data.maxStallMs > 3000;
+                    return {
+                        status: slow ? 'warn' : 'ok',
+                        say: slow ? 'Długie nagranie przechodzi, ale telefon wyraźnie zwalnia (ekran zamrożony ' + (data.maxStallMs / 1000).toFixed(1) + ' s).' : 'Długie nagranie (3 min, ' + fmtBytes(data.size) + ') zapisuje się i dekoduje bez zawieszeń.',
+                        detail: 'zapis ' + data.saveMs + ' ms, dekodowanie ' + data.decodeMs + ' ms, kształt fali ' + data.peaksMs + ' ms, najdłuższe zawieszenie ekranu ' + data.maxStallMs + ' ms',
+                        data: data
+                    };
+                }, function (e) {
+                    return { status: 'fail', say: 'Długie nagranie nie przeszło: ' + msg(e) + '.', detail: msg(e), data: data };
+                });
+            }
+        },
+        {
             icon: '🧠', title: 'Model mowy: pliki',
             text: 'Sprawdzę, czy model rozpoznawania mowy jest pobrany na telefon i czy jego pliki są kompletne.',
             button: 'Sprawdź model',
@@ -769,6 +829,47 @@
             }
         },
         {
+            icon: '🔄', title: 'Przepisywanie w aplikacji (cała droga)',
+            text: 'Zlecę samej aplikacji przepisanie zapisanego nagrania, dokładnie tak jak po każdym Twoim nagraniu: kolejka, model, tekst zapisany we wpisie. To najważniejszy test. Może potrwać do dwóch minut.',
+            button: 'Przepisz jak w aplikacji',
+            run: function (ctx, h) {
+                var app = window.lucidApp;
+                if (!app || !app.enqueue) return { status: 'warn', say: 'Ta wersja aplikacji nie pozwala przetestować kolejki. Zaktualizuj aplikację i powtórz.', detail: 'brak window.lucidApp.enqueue' };
+                if (!ctx.appDb || !ctx.testId) return { status: 'skip', say: 'Pominięte, bo zapis w dzienniku się nie udał.', detail: 'brak wpisu testowego' };
+                if (ctx.test && ctx.test.synthetic) return { status: 'skip', say: 'Pominięte, bo nie ma prawdziwego nagrania z mową.', detail: 'dźwięk testowy' };
+                // free the memory of our own copy of the model before the app loads its own
+                stopWorker();
+                ctx.modelLoaded = false;
+                var t0 = performance.now();
+                var data = {};
+                function poll() {
+                    return tx(ctx.appDb, 'entries', 'readonly', function (t) { return t.objectStore('entries').get(ctx.testId); }).then(function (e) {
+                        var waited = Math.round((performance.now() - t0) / 1000);
+                        if (e && (e.text || e.transcriptError)) return e;
+                        if (waited > 120) throw new Error('aplikacja nie przepisała nagrania w 2 minuty (kolejka: ' + (e ? e.queued : 'brak wpisu') + ')');
+                        h.note('Czekam, aż aplikacja przepisze… ' + waited + ' s');
+                        return new Promise(function (r) { setTimeout(r, 700); }).then(poll);
+                    });
+                }
+                return Promise.resolve(app.enqueue(ctx.testId)).then(poll).then(function (e) {
+                    data.ms = Math.round(performance.now() - t0);
+                    data.state = e.transcriptState;
+                    data.error = e.transcriptError || null;
+                    data.words = e.text ? e.text.trim().split(/\s+/).length : 0;
+                    data.text = e.text || '';
+                    if (e.transcriptError) return { status: 'fail', say: 'Aplikacja nie przepisała nagrania: ' + e.transcriptError, detail: 'błąd po ' + data.ms + ' ms: ' + e.transcriptError, data: data };
+                    return {
+                        status: 'ok',
+                        say: 'Aplikacja sama przepisała nagranie w ' + (data.ms / 1000).toFixed(1) + ' s i zapisała tekst we wpisie: „' + data.text + '”',
+                        detail: data.ms + ' ms, ' + data.words + ' słów, stan ' + data.state,
+                        data: data
+                    };
+                }, function (e) {
+                    return { status: 'fail', say: 'Przepisywanie w aplikacji się zawiesiło: ' + msg(e) + '.', detail: msg(e), data: data };
+                });
+            }
+        },
+        {
             icon: '🗂️', title: 'Kopia zapasowa',
             text: 'Zrobię prawdziwą kopię zapasową całego dziennika (z nagraniami), sprawdzę, czy jest w niej wpis testowy, i wczytam ją z powrotem. Nic się nie zdubluje. Przy dużym dzienniku to może chwilę potrwać.',
             button: 'Sprawdź kopię zapasową',
@@ -838,6 +939,26 @@
             }
         }
     ];
+
+    // What the user should do when a step is not OK (plain language), by step title.
+    var FIXES = {
+        'Telefon i aplikacja': 'Otwieraj aplikację z ikony na ekranie początkowym, a nie z karty przeglądarki.',
+        'Wersja aplikacji': 'Wejdź w Ustawienia → Aktualizacja → Sprawdź aktualizację.',
+        'Zgoda na zapis plików': 'Dodaj Lucid do ekranu początkowego (Udostępnij → Do ekranu początkowego) i otwieraj z ikony. Rób kopię zapasową co jakiś czas.',
+        'Mikrofon': 'W Ustawieniach iPhone\'a pozwól tej aplikacji (lub przeglądarce) na mikrofon, potem uruchom diagnostykę jeszcze raz.',
+        'Zapis w dzienniku': 'Zwolnij miejsce na telefonie (Ustawienia → Ogólne → Pamięć iPhone\'a) i otwórz aplikację z ikony.',
+        'Odtwarzanie zapisanego nagrania': 'Nagraj ponownie. Jeśli się powtarza, wyślij mi raport: format nagrania może nie być obsługiwany.',
+        'Długie nagranie (3 min)': 'Przy długich nagraniach zamknij inne aplikacje i nie blokuj ekranu.',
+        'Model mowy: pliki': 'Wejdź w Ustawienia → Przepisywanie mowy → Pobierz model (najlepiej na Wi-Fi).',
+        'Model mowy: uruchomienie': 'Zamknij aplikację całkiem i otwórz ją ponownie. Jeśli to nie pomoże, pobierz model jeszcze raz.',
+        'Model czyta zapisane nagranie': 'Powtórz test, mów głośniej i bliżej mikrofonu.',
+        'Przepisywanie w aplikacji (cała droga)': 'Zamknij aplikację całkiem, otwórz ją ponownie i powtórz. Jeśli błąd wraca, wyślij mi raport.',
+        'Kopia zapasowa': 'Wyślij mi raport. Do czasu naprawy nie polegaj na przywracaniu kopii.',
+        'Sprzątanie': 'Usuń ręcznie z dziennika wpisy o tytule „' + TEST_TITLE + '”.'
+    };
+
+    FIXES['Nagranie ' + REC_SECONDS + ' s (jak w aplikacji)'] = 'Zrestartuj iPhone\'a (znany błąd Safari: nagrywanie potrafi się zaciąć aż do restartu) i zamknij aplikacje, które używają mikrofonu.';
+    FIXES['Nagranie ' + REC_SECONDS + ' s (bez paska poziomu)'] = 'Zrestartuj iPhone\'a i zamknij aplikacje, które używają mikrofonu.';
 
     // Removes the test entry and audio from the app's database and the test database.
     function cleanup(ctx) {
@@ -921,6 +1042,9 @@
         + '#lucid-diag .d-detail{margin-top:4px;font-size:11px;color:#9a9aa6;word-break:break-word;font-family:ui-monospace,Menlo,monospace}'
         + '#lucid-diag .d-final{text-align:center;border:1px solid #3b2470;border-radius:20px;padding:22px 16px;margin:16px 0;background:linear-gradient(160deg,rgba(74,0,224,.28),rgba(142,45,226,.12));animation:ld-up .5s cubic-bezier(.2,.8,.2,1) both}'
         + '#lucid-diag .d-final .d-row{justify-content:center}'
+        + '#lucid-diag .d-sum{text-align:left;margin:14px 0 4px}#lucid-diag .d-sum h2{text-align:center}'
+        + '#lucid-diag .d-prob{border:1px solid #262626;border-left:4px solid #ff9f0a;border-radius:14px;padding:10px 12px;margin:8px 0;background:#121212;animation:ld-up .5s cubic-bezier(.2,.8,.2,1) both}#lucid-diag .d-prob.fail{border-left-color:#ff453a}'
+        + '#lucid-diag .d-sfix{margin-top:4px;font-size:13px;color:#c9a6ff}'
         + '@keyframes ld-fade{from{opacity:0}to{opacity:1}}'
         + '@keyframes ld-up{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}'
         + '@keyframes ld-shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}'
@@ -1005,6 +1129,7 @@
             var body = el('div', 'd-sbody');
             body.appendChild(el('div', 'd-sname', step.title));
             body.appendChild(el('div', 'd-ssay', entry.say || ''));
+            if (entry.fix) body.appendChild(el('div', 'd-sfix', 'Co zrobić: ' + entry.fix));
             if (entry.detail) {
                 var det = el('details');
                 det.appendChild(el('summary', null, 'Szczegóły techniczne'));
@@ -1039,6 +1164,20 @@
             box.appendChild(el('div', 'd-badge ' + worst, MARK[worst]));
             box.appendChild(el('h2', null, worst === 'ok' ? 'Wszystko działa' : (worst === 'warn' ? 'Działa, ale są uwagi' : 'Znaleziono problemy')));
             box.appendChild(el('p', 'd-sub', 'OK: ' + s.ok + '  ·  Uwagi: ' + s.warn + '  ·  Błędy: ' + s.fail + '  ·  Pominięte: ' + s.skip + '. Wszystkie wyniki są na serwerze.'));
+            var bad = report.steps.filter(function (st) { return st.status === 'warn' || st.status === 'fail'; });
+            report.userSummary = bad.length
+                ? bad.map(function (st) { return (st.status === 'fail' ? 'BŁĄD' : 'UWAGA') + ' - ' + st.name + ': ' + st.say + (st.fix ? ' Co zrobić: ' + st.fix : ''); }).join('\n')
+                : 'Nic nie wymaga uwagi.';
+            var sumBox = el('div', 'd-sum');
+            sumBox.appendChild(el('h2', null, bad.length ? 'Co nie działa i co z tym zrobić' : 'Nic nie wymaga uwagi'));
+            bad.forEach(function (st) {
+                var item = el('div', 'd-prob ' + st.status);
+                item.appendChild(el('div', 'd-sname', (st.status === 'fail' ? '✕ ' : '! ') + st.name));
+                item.appendChild(el('div', 'd-ssay', st.say));
+                if (st.fix) item.appendChild(el('div', 'd-sfix', 'Co zrobić: ' + st.fix));
+                sumBox.appendChild(item);
+            });
+            box.appendChild(sumBox);
             var row = el('div', 'd-row');
             bCopy = el('button', null, 'Kopiuj raport');
             bResend = el('button', null, 'Wyślij ponownie');
@@ -1124,6 +1263,7 @@
                 entry.status = status;
                 entry.say = res.say || '';
                 entry.detail = res.detail == null ? '' : String(res.detail);
+                entry.fix = status === 'warn' || status === 'fail' ? (res.fix || FIXES[step.title] || '') : '';
                 if (res.data) entry.data = JSON.parse(JSON.stringify(res.data, function (k, v) { return k.charAt(0) === '_' ? undefined : v; }));
                 entry.ms = Math.round(performance.now() - t0);
                 dots[idx].classList.remove('now');

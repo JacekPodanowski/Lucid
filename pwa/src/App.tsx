@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { initAsr } from './asr';
+import { enqueue, initAsr } from './asr';
+import { exportBackup, importBackup } from './backup';
 import { ensureDefaults } from './db';
 import { UpdateBanner } from './UpdateBanner';
 import { Calendar } from './Calendar';
@@ -9,7 +10,10 @@ import { Recorder } from './Recorder';
 import { Search } from './Search';
 import { Settings } from './Settings';
 
-type Tab = 'journal' | 'calendar' | 'search' | 'settings';
+// The diagnostics panel (public/diagnostics.js) drives the real backup and transcription queue through these.
+(window as unknown as { lucidApp?: unknown }).lucidApp = { exportBackup, importBackup, enqueue, build: __BUILD_ID__ };
+
+type Tab ='journal' | 'calendar' | 'search' | 'settings';
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'journal', label: 'Dziennik', icon: '☰' },

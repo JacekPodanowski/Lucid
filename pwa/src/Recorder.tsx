@@ -75,16 +75,25 @@ export function Recorder({ onClose, onSaved }: { onClose: () => void; onSaved: (
   const save = async (mime: string) => {
     try {
       const blob = new Blob(chunks.current, { type: mime });
-      const { samples, seconds } = await toMono16k(blob);
+      if (!blob.size) throw new Error('Telefon nie nagrał dźwięku (plik jest pusty). Zrestartuj iPhone\'a i spróbuj jeszcze raz.');
       const now = Date.now();
       const ext = mime.includes('mp4') ? 'm4a' : mime.includes('webm') ? 'webm' : 'm4a';
       const fileName = `lucid_${now}.${ext}`;
       await db.audio.put({ fileName, blob });
       const id = (await db.entries.add({
-        title: '', text: '', audioFileName: fileName, durationMs: Math.round(seconds * 1000), createdAt: t0.current || now,
-        categoryId: null, peaks: computePeaks(samples), transcriptState: 'none', transcriptError: null,
+        title: '', text: '', audioFileName: fileName, durationMs: Math.max(0, now - (t0.current || now)), createdAt: t0.current || now,
+        categoryId: null, peaks: null, transcriptState: 'none', transcriptError: null,
         isFavorite: false, isEdited: false, audioMissing: false,
       })) as number;
+      // The recording is already safe. Exact length and waveform are nice to have: if decoding fails or hangs
+      // (iOS decodeAudioData can), the entry keeps the timer length and no waveform instead of the dream being lost.
+      try {
+        const { samples, seconds } = await Promise.race([
+          toMono16k(blob),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('decode timeout')), 20000)),
+        ]);
+        await db.entries.update(id, { durationMs: Math.round(seconds * 1000), peaks: computePeaks(samples) });
+      } catch { /* keep the timer length, no waveform */ }
       if (asrInstalled()) void enqueue(id);
       onSaved(id);
     } catch (e) {

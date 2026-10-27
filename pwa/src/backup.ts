@@ -78,7 +78,10 @@ export async function importBackup(file: File): Promise<ImportReport> {
   }
   const haveCmd = new Set((await db.commands.toArray()).map((c) => `${c.title}\u0000${c.output}`));
   for (const c of root.commands ?? []) {
-    if (typeof c?.title !== 'string' || !haveCmd.add(`${c.title}\u0000${c.output ?? ''}`)) continue;
+    if (typeof c?.title !== 'string') continue;
+    const ck = `${c.title}\u0000${c.output ?? ''}`;
+    if (haveCmd.has(ck)) continue; // Set.add() returns the set, so it cannot be used as the "was new" test
+    haveCmd.add(ck);
     await db.commands.add({ title: c.title, inputs: c.inputs ?? '[]', output: c.output ?? '', isEnabled: c.isEnabled ?? true, isCaseSensitive: c.isCaseSensitive ?? false });
   }
   const have = new Set((await db.entries.toArray()).map((e) => `${e.createdAt}\u0000${e.title}`));
@@ -86,7 +89,9 @@ export async function importBackup(file: File): Promise<ImportReport> {
     try {
       const createdAt = Number(r.createdAt);
       const title = r.title ?? '';
-      if (!have.add(`${createdAt}\u0000${title}`)) { rep.skipped++; continue; }
+      const key = `${createdAt}\u0000${title}`;
+      if (have.has(key)) { rep.skipped++; continue; }
+      have.add(key);
       const name: string | null = r.audioFileName ?? null;
       let missing = false;
       if (name) {
@@ -129,6 +134,3 @@ export async function saveFile(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-
-// The diagnostics panel (public/diagnostics.js) runs a real backup + re-import through these.
-(window as unknown as { lucidApp?: unknown }).lucidApp = { exportBackup, importBackup };
