@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { asrInstalled, enqueue, setRecording } from './asr';
 import { pickMime, toMono16k } from './audio';
 import { db } from './db';
-import { computePeaks, fmtDur } from './logic';
+import { computePeaks } from './logic';
+import { Icon } from './Icons';
+
+const clock = (ms: number) => { const s = Math.floor(ms / 1000); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 
 /** Full-screen recorder. Saves the audio + an entry, then queues it for transcription when a model is installed. */
 export function Recorder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: number) => void }) {
@@ -111,17 +114,18 @@ export function Recorder({ onClose, onSaved }: { onClose: () => void; onSaved: (
 
   return (
     <div className="overlay recorder">
-      <button className="link close" onClick={cancel}>Anuluj</button>
+      <button className="icon-btn close" onClick={cancel} aria-label="Wstecz"><Icon n="back" size={20} /></button>
       <div className="rec-center">
+        <div className="status">{phase === 'rec' ? 'SŁUCHAM...' : phase === 'saving' ? 'ZAPISUJĘ...' : 'GOTOWY'}</div>
+        <div className="timer">{clock(ms)}</div>
         <div className="wave">{levels.map((l, i) => <i key={i} style={{ height: `${6 + l * 94}%` }} />)}</div>
-        <div className="timer">{fmtDur(ms)}</div>
         {phase === 'ready' && <p className="sub">Dotknij i mów. Nagranie zostaje na tym telefonie.</p>}
         {phase === 'saving' && <p className="sub">Zapisuję…</p>}
         {phase === 'error' && <p className="sub err">{err}</p>}
         {phase === 'rec' && <p className="sub">Nie blokuj ekranu podczas nagrywania.</p>}
       </div>
-      {phase === 'ready' && <button className="rec-btn" onClick={start} aria-label="Nagrywaj"><span /></button>}
-      {phase === 'rec' && <button className="rec-btn on" onClick={stop} aria-label="Zakończ"><span /></button>}
+      {phase === 'ready' && <button className="rec-btn" onClick={start} aria-label="Nagrywaj"><Icon n="mic" size={40} /></button>}
+      {phase === 'rec' && <button className="rec-btn on" onClick={stop} aria-label="Zakończ"><Icon n="stop" size={40} /></button>}
     </div>
   );
 }

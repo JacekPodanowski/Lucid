@@ -6,7 +6,7 @@ import { join } from 'node:path';
 // One id per build. The app compares it with /version.json on the server to show "new version".
 const BUILD_ID = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
 
-// The PWA is served from the root of lucid-app.youreasysite.pl (base "/"); hashed files go to /app/.
+// The PWA is served from the root of lucid-app.realsites.pl (base "/"); hashed files go to /app/.
 export default defineConfig({
   plugins: [
     react(),

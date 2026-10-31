@@ -1,7 +1,7 @@
 # Builds the PWA and publishes pwa/dist as a single fresh commit on the branch `pwa` of the PUBLIC repo
 # JacekPodanowski/Lucid-releases (plain git, Jacek's account via Git Credential Manager; the `main` branch with
 # the APK/IPA is not touched). vps1 pulls that branch every 2 minutes (YES: Z_STUFF/server/lucid_pwa_sync.sh) and
-# serves it at https://lucid-app.youreasysite.pl/, so a new PWA version needs NO YES deploy. The app shows
+# serves it at https://lucid-app.realsites.pl/, so a new PWA version needs NO YES deploy. The app shows
 # "Jest nowa wersja" by comparing its build id with /version.json.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\ship_pwa.ps1          build + push (only on the owner's word)
 #   ... -DryRun                                                                      build only, nothing is pushed

@@ -31,7 +31,7 @@
 
     var API = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
         ? location.protocol + '//' + location.hostname + ':8000/api/v1'
-        : 'https://api.youreasysite.pl/api/v1';
+        : 'https://api.realsites.pl/api/v1';
     var ERR_KEY = 'lucidDiagErrors';
     var MODEL_CACHE = 'lucid-model-nemo-v1';
     var MODEL_FILES = ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'];

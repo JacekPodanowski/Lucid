@@ -4,17 +4,18 @@ import { db } from './db';
 import { enqueue, useAsr } from './asr';
 import { fmtDayLong, fmtDur, fmtTime } from './logic';
 import { saveFile } from './backup';
+import { Icon } from './Icons';
+import { seek, stopPlayer, togglePlay, usePlayback } from './player';
+import { Wave } from './Wave';
 
 export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
   const e = useLiveQuery(() => db.entries.get(id), [id]);
   const cats = useLiveQuery(() => db.categories.toArray(), [], []);
   const asr = useAsr();
-  const [url, setUrl] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
   const loaded = useRef(false);
-  const audioEl = useRef<HTMLAudioElement>(null);
-  const [pos, setPos] = useState(0);
+  const pb = usePlayback(id);
 
   useEffect(() => {
     if (e && !loaded.current) { loaded.current = true; setTitle(e.title); setText(e.text); }
@@ -25,20 +26,15 @@ export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
     if (e && loaded.current && !e.isEdited && e.text !== text && document.activeElement?.tagName !== 'TEXTAREA') setText(e.text);
   }, [e?.text]);
 
-  useEffect(() => {
-    let u: string | null = null;
-    let dead = false;
-    if (e?.audioFileName) db.audio.get(e.audioFileName).then((a) => { if (a && !dead) { u = URL.createObjectURL(a.blob); setUrl(u); } });
-    return () => { dead = true; if (u) URL.revokeObjectURL(u); };
-  }, [e?.audioFileName]);
-
   if (!e) return <div className="overlay"><button className="link close" onClick={onClose}>Wróć</button></div>;
   const cat = cats.find((c) => c.id === e.categoryId);
   const save = (patch: Partial<typeof e>) => db.entries.update(id, patch);
   const working = e.queued === 1;
+  const color = cat?.colorHex ?? '#8E2DE2';
 
   const del = async () => {
     if (!confirm('Usunąć ten wpis razem z nagraniem? Tego nie można cofnąć.')) return;
+    if (pb.active) stopPlayer();
     if (e.audioFileName) await db.audio.delete(e.audioFileName);
     await db.entries.delete(id);
     onClose();
@@ -55,22 +51,28 @@ export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
   return (
     <div className="overlay scroll">
       <div className="bar-top">
-        <button className="link" onClick={onClose}>‹ Wróć</button>
+        <button className="icon-btn" onClick={onClose} aria-label="Wróć"><Icon n="back" size={20} /></button>
         <span className="grow" />
-        <button className={`link ${e.isFavorite ? 'on' : ''}`} onClick={() => save({ isFavorite: !e.isFavorite })} aria-label="Ulubiony">{e.isFavorite ? '★' : '☆'}</button>
+        <button className={`icon-btn heart ${e.isFavorite ? 'on' : ''}`} style={{ '--cat': color } as React.CSSProperties} onClick={() => save({ isFavorite: !e.isFavorite })} aria-label="Ulubiony"><Icon n={e.isFavorite ? 'heart' : 'heartO'} size={24} /></button>
       </div>
       <div className="dim">{fmtDayLong(e.createdAt)}, {fmtTime(e.createdAt)}</div>
       <input className="title-in" placeholder="Tytuł" value={title} onChange={(ev) => setTitle(ev.target.value)} onBlur={() => title !== e.title && save({ title })} />
 
       {e.audioFileName && (
         <div className="player">
-          {url ? <audio ref={audioEl} src={url} controls preload="metadata" onTimeUpdate={(ev) => setPos(ev.currentTarget.currentTime * 1000)} /> : <span className="dim">{e.audioMissing ? 'Brak pliku nagrania' : 'Ładuję nagranie…'}</span>}
-          {e.peaks && (
-            <div className="peaks" onClick={(ev) => { const r = ev.currentTarget.getBoundingClientRect(); if (audioEl.current) audioEl.current.currentTime = ((ev.clientX - r.left) / r.width) * (e.durationMs / 1000); }}>
-              {Array.from(e.peaks).map((p, i, a) => <i key={i} className={(i / a.length) * e.durationMs <= pos ? 'played' : ''} style={{ height: `${8 + (p / 255) * 92}%` }} />)}
+          <div className="wave-row">
+            <div className="grow">
+              <Wave peaks={e.peaks} color={color} durationMs={e.durationMs} posMs={pb.pos} height={56} showHead={pb.active && (pb.playing || pb.pos > 0)}
+                onSeek={e.audioMissing ? undefined : (f) => void seek(id, f, e.durationMs, e.audioFileName!)} />
             </div>
-          )}
-          <span className="dim">{fmtDur(e.durationMs)}</span>
+            {!e.audioMissing && (
+              <button className="play-btn" disabled={pb.loading} onClick={() => void togglePlay(id, e.audioFileName!)} aria-label={pb.playing ? 'Pauza' : 'Odtwórz'}>
+                <Icon n={pb.loading ? 'more' : pb.playing ? 'pause' : 'play'} size={28} />
+              </button>
+            )}
+          </div>
+          <div className="time-row"><span>{fmtDur(pb.pos)}</span><span className="grow" /><span>{fmtDur(e.durationMs)}</span></div>
+          {(e.audioMissing || pb.failed) && <p className="err">{e.audioMissing ? 'Brak pliku nagrania' : 'Nie można odtworzyć'}</p>}
         </div>
       )}
 

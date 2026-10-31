@@ -9,7 +9,7 @@ import { applyUpdate, fetchLatestBuild } from './UpdateBanner';
 export function Settings() {
   return (
     <div className="screen">
-      <h1>Ustawienia</h1>
+      <h1 className="page-title">USTAWIENIA</h1>
       <Update />
       <ModelCard />
       <Categories />

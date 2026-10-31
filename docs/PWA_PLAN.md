@@ -12,10 +12,9 @@ the repo but is no longer offered on the site; `docs/IOS.md` is historical.
 
 ## Where it lives
 - Source: `Lucid/pwa/` (Vite + React + TypeScript). Build: `cd pwa && npm run build`.
-- Hosting: copy `pwa/dist/.` into `YES/YourEasySite/FRONTEND/public/lucid-app/`, then ship YES.
-  nginx (`NGINX/conf.d/server_subdomains.conf`): `lucid.youreasysite.pl` serves the PWA at `/`; the showcase
-  page (the YES Lucid site) is at `/home`. The PWA `sw.js` also answers `/sw.js` for the YES page, so the two
-  never fight over the service worker scope. The showcase iOS button links to `https://lucid.youreasysite.pl/`.
+- Hosting: `tools/ship_pwa.ps1` pushes `pwa/dist` to the branch `pwa` of Lucid-releases; vps1 syncs it to `/opt/yes/lucid-pwa`
+  (`RealSites/VPS/ON_SERVER/lucid_pwa_sync.sh`) and the RealSites nginx serves it at `https://lucid-app.realsites.pl/`
+  (`NGINX/templates/server_subdomains.conf.template`). The showcase page is `lucid.realsites.pl`; its iOS button links to the PWA.
 
 ## Phases
 1. **Spike (done, live):** record or pick audio, download a Whisper model (tiny/base/small) into the browser cache,

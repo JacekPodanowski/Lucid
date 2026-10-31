@@ -22,7 +22,7 @@ export function Calendar({ onDay }: { onDay: (key: string) => void }) {
 
   return (
     <div className="screen">
-      <h1>Kalendarz</h1>
+      <h1 className="page-title">KALENDARZ</h1>
       <div className="cal-head">
         <button className="link" onClick={() => move(-1)} aria-label="Poprzedni miesiąc">‹</button>
         <strong>{MONTHS[ym.m]} {ym.y}</strong>

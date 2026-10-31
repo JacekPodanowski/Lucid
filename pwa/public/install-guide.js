@@ -95,7 +95,7 @@
         return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
-    var HOST = esc(location.host || 'lucid-app.youreasysite.pl');
+    var HOST = esc(location.host || 'lucid-app.realsites.pl');
     var ACCENT = '#8E2DE2';
     var FONT = '-apple-system, BlinkMacSystemFont, \'SF Pro Text\', Helvetica, Arial, sans-serif';
 

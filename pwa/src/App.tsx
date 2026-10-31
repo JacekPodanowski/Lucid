@@ -9,17 +9,18 @@ import { Journal } from './Journal';
 import { Recorder } from './Recorder';
 import { Search } from './Search';
 import { Settings } from './Settings';
+import { Icon, type IconName } from './Icons';
 
 // The diagnostics panel (public/diagnostics.js) drives the real backup and transcription queue through these.
 (window as unknown as { lucidApp?: unknown }).lucidApp = { exportBackup, importBackup, enqueue, build: __BUILD_ID__ };
 
 type Tab ='journal' | 'calendar' | 'search' | 'settings';
 
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'journal', label: 'Dziennik', icon: '☰' },
-  { id: 'calendar', label: 'Kalendarz', icon: '▦' },
-  { id: 'search', label: 'Szukaj', icon: '⌕' },
-  { id: 'settings', label: 'Ustawienia', icon: '⚙' },
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: 'journal', label: 'Dziennik', icon: 'list' },
+  { id: 'calendar', label: 'Kalendarz', icon: 'calendar' },
+  { id: 'search', label: 'Szukaj', icon: 'search' },
+  { id: 'settings', label: 'Ustawienia', icon: 'person' },
 ];
 
 export function App() {
@@ -51,7 +52,7 @@ export function App() {
       <main>{renderTab(tab)}</main>
       <nav className="tabs">
         {TABS.slice(0, 2).map((t) => <TabBtn key={t.id} t={t} on={tab === t.id} pick={pick} />)}
-        <button className="rec-fab" onClick={() => setRecording(true)} aria-label="Nagraj sen"><span /></button>
+        <button className="rec-fab" onClick={() => setRecording(true)} aria-label="Nagraj sen"><Icon n="mic" size={26} /></button>
         {TABS.slice(2).map((t) => <TabBtn key={t.id} t={t} on={tab === t.id} pick={pick} />)}
       </nav>
       {open != null && <Detail id={open} onClose={() => setOpen(null)} />}
@@ -60,11 +61,11 @@ export function App() {
   );
 }
 
-function TabBtn({ t, on, pick }: { t: { id: Tab; label: string; icon: string }; on: boolean; pick: (t: Tab) => void }) {
+function TabBtn({ t, on, pick }: { t: { id: Tab; label: string; icon: IconName }; on: boolean; pick: (t: Tab) => void }) {
   return (
-    <button className={`tab ${on ? 'on' : ''}`} onClick={() => pick(t.id)}>
-      <span>{t.icon}</span>
-      <small>{t.label}</small>
+    <button className={`tab ${on ? 'on' : ''}`} onClick={() => pick(t.id)} aria-label={t.label}>
+      <Icon n={t.icon} size={26} />
+      <i />
     </button>
   );
 }

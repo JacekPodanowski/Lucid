@@ -1,6 +1,5 @@
-// Lucid PWA service worker. Scope "/" on lucid.youreasysite.pl.
-// The same host also serves the showcase page under /home, and the YES site registers /sw.js
-// there too: this worker must therefore leave everything outside the app shell alone.
+// Lucid PWA service worker. Scope "/" on lucid-app.realsites.pl.
+// Everything outside the app shell is left alone.
 const CACHE = 'lucid-pwa-v1';
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
 

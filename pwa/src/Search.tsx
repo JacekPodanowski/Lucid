@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from './db';
 import { fold } from './logic';
 import { EntryList } from './Journal';
+import { Icon } from './Icons';
 
 export function Search({ onOpen }: { onOpen: (id: number) => void }) {
   const [q, setQ] = useState('');
@@ -11,8 +12,7 @@ export function Search({ onOpen }: { onOpen: (id: number) => void }) {
   const hits = all && words.length ? all.filter((e) => { const h = fold(`${e.title} ${e.text}`); return words.every((w) => h.includes(w)); }) : [];
   return (
     <div className="screen">
-      <h1>Szukaj</h1>
-      <input className="search-in" type="search" placeholder="Wpisz słowo, np. lodz znajdzie Łódź" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="search-box"><Icon n="search" size={18} /><input className="search-in" type="search" autoFocus placeholder="SZUKAJ W SNACH..." value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {words.length > 0 && <p className="dim">{hits.length ? `Znaleziono: ${hits.length}` : 'Nic nie znaleziono'}</p>}
       <EntryList entries={hits} onOpen={onOpen} />
     </div>
