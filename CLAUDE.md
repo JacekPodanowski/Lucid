@@ -77,9 +77,7 @@ Release sizes (2026-10-17, `--split-per-abi`): arm64-v8a about 49-52 MB, armeabi
 
 ## TODO.md and the todo skills
 TODO.md holds every open task, in slots named by model (Haiku 1, Sonnet 1, Opus 1 …); its rules are at its top: follow them whenever you add, take or finish a task.
-- `/todo-assign`: after a plan is worked out in a conversation, turns it into tasks and assigns them to slots.
-- `/todo-run`: runs the slots (or named ones) as parallel agents on their models, retries stopped tasks, reports.
-- `/todo-setup`: creates TODO.md or brings its rules up to the standard template.
+- The `todo-*` skills are retired. Run `ordynator-setup` to move this project onto `TODO/` and Ordynator (skills `ordynator-new-idea`, `ordynator-prepare`, `ordynator`).
 A session started by hand: `You are <slot>: do every task assigned to you in TODO.md, following CLAUDE.md.`
 
 ## Owner's decisions (2026-10-16)
