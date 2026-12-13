@@ -27,6 +27,7 @@ Gotchas:
 - A profile/release APK that is rebuilt incrementally can carry hundreds of MB of dead space in the zip (a 416 MB profile APK held 174 MB of content). If an APK looks huge, delete `build/app/outputs/flutter-apk/*.apk` and `build/app/intermediates/` APK outputs and rebuild.
 - iOS (prepared, never run on a Mac): see [docs/IOS.md](docs/IOS.md). Build + download the IPA on GitHub Actions (the script still targets the old agents' repo and must be repointed first; ask the owner before any Actions run): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\ios_build.ps1` (rules in `~/.claude/CLAUDE.md`). Result: `build\ios-ipa\Lucid-unsigned.ipa`.
 - New version: after `flutter build apk --release --split-per-abi` run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\publish_release.ps1`; the web deployment is served from `releases/` (see [releases/README.md](releases/README.md)); the iOS IPA lands there via `tools\ios_build.ps1`.
+- **The website's Android button** serves the newest GitHub Release of this repo: after `flutter build apk --release --target-platform android-arm64` run `tools\upload_github_release.ps1`, then set version and size in the site's `downloads.js` (RealSites). Never delete the `Lucid-releases` repo: its `pwa` and `models` branches feed lucid-app.realsites.pl.
 - Soak test checklist for the phone: [docs/SOAK_TEST.md](docs/SOAK_TEST.md).
 
 ## Environment (verified 2026-10-16 on the dev PC)
