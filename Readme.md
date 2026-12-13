@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/JacekPodanowski/Public_Assets/main/github/social_lucid.png" alt="Lucid" width="640"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/JacekPodanowski/Public_Assets/main/github/social/lucid_hero_10.png" alt="Lucid" width="640"></p>
 
 # Lucid
 
