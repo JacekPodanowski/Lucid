@@ -18,6 +18,9 @@ if (-not (Test-Path $apk)) { throw "$apk is missing (flutter build apk --release
 $mb = [math]::Round((Get-Item $apk).Length / 1MB, 1)
 Write-Host "Lucid $version ($mb MB) -> https://github.com/$Repo/releases"
 if ($DryRun) { Write-Host 'Dry run: nothing uploaded.'; return }
-gh release create "v$version" "$apk#Lucid-latest.apk" --repo $Repo --title "Lucid $version" --notes $Notes --latest
-if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+$named = Join-Path $env:TEMP "Lucid-latest.apk"   # the asset name is the file name (a #label is only a caption)
+Copy-Item $apk $named -Force
+gh release create "v$version" $named --repo $Repo --title "Lucid $version" --notes $Notes --latest
+if ($LASTEXITCODE -ne 0) { Remove-Item $named -ErrorAction SilentlyContinue; throw 'gh release create failed.' }
+Remove-Item $named -ErrorAction SilentlyContinue
 Write-Host "Done: https://github.com/$Repo/releases/latest/download/Lucid-latest.apk"
